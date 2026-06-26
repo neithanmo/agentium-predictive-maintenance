@@ -1,0 +1,60 @@
+# Agentium observability demo runner image.
+# Default path: download released agentium-os binaries, then bake mcp-grafana.
+# Build:
+#   docker build -t agentium-runner:demo -f Dockerfile.runner-demo .
+
+FROM debian:bookworm-slim AS runtime
+
+ARG AGENTIUM_OS_VERSION=v0.1.1
+ARG AGENTIUM_OS_TARGET=x86_64-unknown-linux-gnu
+ARG AGENTIUM_OS_BASE_URL=https://github.com/semiotic-agentium/agentium-os/releases/download
+ARG MCP_GRAFANA_VERSION=v0.14.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl libdbus-1-3 libstdc++6 libgcc-s1 python3 python3-pip \
+    && pip3 install --break-system-packages --no-cache-dir uv \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g typescript@6 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV NPM_CONFIG_CACHE=/tmp/npm-cache
+ENV HOME=/tmp
+ENV UV_CACHE_DIR=/tmp/uv-cache
+ENV XDG_CACHE_HOME=/tmp/.cache
+
+RUN groupadd -r agentium && useradd -r -g agentium -d /data -s /sbin/nologin agentium \
+    && mkdir -p /data /web/dist /tmp/npm-cache /tmp/uv-cache /tmp/.cache \
+    && chown -R agentium:agentium /data /tmp/npm-cache /tmp/uv-cache /tmp/.cache
+
+RUN set -eu; \
+    archive="agentium-os-${AGENTIUM_OS_VERSION}-${AGENTIUM_OS_TARGET}.tar.gz"; \
+    url="${AGENTIUM_OS_BASE_URL}/${AGENTIUM_OS_VERSION}/${archive}"; \
+    echo "[runner-demo] downloading ${url}"; \
+    curl -fsSL -o /tmp/agentium-os.tgz "$url"; \
+    mkdir -p /tmp/agentium-os; \
+    tar -xzf /tmp/agentium-os.tgz -C /tmp/agentium-os; \
+    for bin in baml-agent-runner baml-agent-builder cargo-agent-platform; do \
+      found="$(find /tmp/agentium-os -type f -name "$bin" -perm /111 | head -n 1)"; \
+      if [ -z "$found" ]; then echo "ERROR: $bin missing from $archive" >&2; exit 1; fi; \
+      install -m 0755 "$found" "/usr/local/bin/$bin"; \
+    done; \
+    rm -rf /tmp/agentium-os /tmp/agentium-os.tgz; \
+    baml-agent-runner --help >/dev/null; \
+    baml-agent-builder --help >/dev/null; \
+    cargo-agent-platform --help >/dev/null
+
+RUN set -eu; \
+    curl -fsSL -o /tmp/mcp-grafana.tgz \
+      "https://github.com/grafana/mcp-grafana/releases/download/${MCP_GRAFANA_VERSION}/mcp-grafana_Linux_x86_64.tar.gz"; \
+    tar -xzf /tmp/mcp-grafana.tgz -C /usr/local/bin mcp-grafana; \
+    chmod +x /usr/local/bin/mcp-grafana; \
+    rm -f /tmp/mcp-grafana.tgz; \
+    /usr/local/bin/mcp-grafana --help >/dev/null
+
+USER 1000
+
+EXPOSE 18080
+
+ENTRYPOINT ["baml-agent-runner"]
+CMD ["--serve-http", "0.0.0.0:18080", "--repository-url", "http://127.0.0.1:18080/repository", "--state-dir", "/data/runner-state", "--repository-dir", "/data/repository", "--provenance-db", "/data/runner-state/provenance.db", "--web-dir", "/web/dist"]
