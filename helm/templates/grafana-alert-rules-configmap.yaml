@@ -1,0 +1,179 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-alerting
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/component: alerting
+    app.kubernetes.io/part-of: agentium-observability-demo
+data:
+  rules.yaml: |
+    apiVersion: 1
+    groups:
+      - orgId: 1
+        name: agentium-demo
+        folder: Agentium Demo
+        interval: 30s
+        rules:
+          - uid: high-chamber-temperature
+            title: HighChamberTemperature
+            condition: C
+            data:
+              - refId: A
+                relativeTimeRange:
+                  from: 600
+                  to: 0
+                datasourceUid: prometheus
+                model:
+                  refId: A
+                  expr: max(scada_chamber_temperature_celsius{machine=~".+"})
+                  intervalMs: 1000
+                  maxDataPoints: 43200
+              - refId: C
+                relativeTimeRange:
+                  from: 0
+                  to: 0
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: classic_conditions
+                  conditions:
+                    - evaluator:
+                        type: gt
+                        params: [85]
+                      operator:
+                        type: and
+                      query:
+                        params: [A]
+                      reducer:
+                        type: last
+                        params: []
+            noDataState: NoData
+            execErrState: Error
+            for: 1m
+            labels:
+              alertname: HighChamberTemperature
+              severity: warning
+              machine: cvd-chamber-01
+              metric: temperature_celsius
+            annotations:
+              summary: "{{ `{{ $labels.machine }}` }} chamber temperature is high"
+              description: "Chamber temperature exceeded 85 °C in the recent window"
+              expr: max(scada_chamber_temperature_celsius{machine=~".+"})
+              threshold: "85"
+              unit: "celsius"
+          - uid: high-vibration
+            title: HighVibration
+            condition: C
+            data:
+              - refId: A
+                relativeTimeRange:
+                  from: 600
+                  to: 0
+                datasourceUid: prometheus
+                model:
+                  refId: A
+                  expr: max(scada_vibration_velocity_mm_s{machine=~".+"})
+                  intervalMs: 1000
+                  maxDataPoints: 43200
+              - refId: C
+                relativeTimeRange:
+                  from: 0
+                  to: 0
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: classic_conditions
+                  conditions:
+                    - evaluator:
+                        type: gt
+                        params: [1.5]
+                      operator:
+                        type: and
+                      query:
+                        params: [A]
+                      reducer:
+                        type: last
+                        params: []
+            noDataState: NoData
+            execErrState: Error
+            for: 1m
+            labels:
+              alertname: HighVibration
+              severity: warning
+              machine: cvd-chamber-01
+              metric: vibration_mm_s
+            annotations:
+              summary: "{{ `{{ $labels.machine }}` }} vibration is high"
+              description: "Vibration velocity exceeded 1.5 mm/s in the recent window"
+              expr: max(scada_vibration_velocity_mm_s{machine=~".+"})
+              threshold: "1.5"
+              unit: "mm_s"
+          - uid: high-chamber-pressure
+            title: HighChamberPressure
+            condition: C
+            data:
+              - refId: A
+                relativeTimeRange:
+                  from: 600
+                  to: 0
+                datasourceUid: prometheus
+                model:
+                  refId: A
+                  expr: max(scada_chamber_pressure_kpa{machine=~".+"})
+                  intervalMs: 1000
+                  maxDataPoints: 43200
+              - refId: C
+                relativeTimeRange:
+                  from: 0
+                  to: 0
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: classic_conditions
+                  conditions:
+                    - evaluator:
+                        type: gt
+                        params: [105]
+                      operator:
+                        type: and
+                      query:
+                        params: [A]
+                      reducer:
+                        type: last
+                        params: []
+            noDataState: NoData
+            execErrState: Error
+            for: 1m
+            labels:
+              alertname: HighChamberPressure
+              severity: warning
+              machine: cvd-chamber-01
+              metric: pressure_kpa
+            annotations:
+              summary: "{{ `{{ $labels.machine }}` }} chamber pressure is high"
+              description: "Chamber pressure exceeded 105 kPa in the recent window"
+              expr: max(scada_chamber_pressure_kpa{machine=~".+"})
+              threshold: "105"
+              unit: "kpa"
+  contact-points.yaml: |
+    apiVersion: 1
+    contactPoints:
+      - orgId: 1
+        name: agentium-runner-webhook
+        receivers:
+          - uid: agentium-runner-webhook
+            type: webhook
+            disableResolveMessage: false
+            settings:
+              url: http://{{ .Values.agentiumRunner.service.name }}:{{ .Values.agentiumRunner.service.port }}{{ .Values.agentiumRunner.webhookPath }}
+              httpMethod: POST
+  policies.yaml: |
+    apiVersion: 1
+    policies:
+      - orgId: 1
+        receiver: agentium-runner-webhook
+        group_by: [grafana_folder, alertname]
+        group_wait: 10s
+        group_interval: 30s
+        repeat_interval: 1m

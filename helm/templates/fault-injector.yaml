@@ -1,0 +1,91 @@
+{{- $repo := default (printf "%s/fault-injector" .Values.images.registry) .Values.services.faultInjector.image.repository -}}
+{{- $tag := default .Values.images.tag .Values.services.faultInjector.image.tag -}}
+{{- $secretName := default "agentium-demo-secrets" .Values.existingSecrets.name -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: fault-injector
+  labels:
+    app.kubernetes.io/name: fault-injector
+    app.kubernetes.io/component: failure-injection
+    app.kubernetes.io/part-of: agentium-observability-demo
+spec:
+  selector:
+    app.kubernetes.io/name: fault-injector
+  ports:
+    - name: http
+      port: {{ .Values.services.faultInjector.port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fault-injector
+  labels:
+    app.kubernetes.io/name: fault-injector
+    app.kubernetes.io/component: failure-injection
+    app.kubernetes.io/part-of: agentium-observability-demo
+spec:
+  serviceName: fault-injector
+  replicas: {{ .Values.services.faultInjector.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fault-injector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fault-injector
+        app.kubernetes.io/component: failure-injection
+        app.kubernetes.io/part-of: agentium-observability-demo
+    spec:
+      containers:
+        - name: fault-injector
+          image: "{{ $repo }}:{{ $tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: LEDGER_DB_PATH
+              value: /data/fault-injector/ledger.sqlite
+            - name: STEPPER_SIM_URL
+              value: "http://stepper-sim:{{ .Values.services.stepperSim.port }}"
+            - name: GRAFANA_URL
+              value: "http://grafana:{{ .Values.grafana.service.port }}"
+            - name: GRAFANA_USERNAME
+              value: {{ .Values.grafana.adminUser | quote }}
+            - name: GRAFANA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.existingSecrets.grafanaPasswordKey }}
+                  optional: true
+            - name: RUST_LOG
+              value: "info"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+{{ toYaml .Values.services.faultInjector.resources | indent 12 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.services.faultInjector.storage }}

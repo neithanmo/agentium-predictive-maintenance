@@ -1,0 +1,47 @@
+{
+  "receiver": "agentium-runner-webhook",
+  "status": "firing",
+  "orgId": 1,
+  "groupKey": "{}:{alertname=\"HighChamberTemperature\", grafana_folder=\"Agentium Demo\"}",
+  "groupLabels": {
+    "alertname": "HighChamberTemperature",
+    "grafana_folder": "Agentium Demo"
+  },
+  "commonLabels": {
+    "alertname": "HighChamberTemperature",
+    "grafana_folder": "Agentium Demo",
+    "severity": "warning",
+    "machine": "cvd-chamber-01",
+    "metric": "temperature_celsius"
+  },
+  "commonAnnotations": {
+    "summary": "cvd-chamber-01 chamber temperature is high",
+    "description": "Chamber temperature exceeded 85 °C in the recent window",
+    "expr": "max(scada_chamber_temperature_celsius{machine=~\".+\"})",
+    "threshold": "85",
+    "unit": "celsius"
+  },
+  "externalURL": "http://grafana:3000/",
+  "version": "1",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "HighChamberTemperature",
+        "severity": "warning",
+        "machine": "cvd-chamber-01",
+        "metric": "temperature_celsius"
+      },
+      "annotations": {
+        "summary": "cvd-chamber-01 chamber temperature is high",
+        "description": "Chamber temperature exceeded 85 °C in the recent window",
+        "expr": "max(scada_chamber_temperature_celsius{machine=~\".+\"})",
+        "threshold": "85",
+        "unit": "celsius"
+      },
+      "startsAt": "2026-05-25T12:00:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "fingerprint": "demo-high-chamber-temperature-cvd-chamber-01"
+    }
+  ]
+}

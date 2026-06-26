@@ -1,0 +1,41 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: agentium
+servers: 1
+agents: 2
+ports:
+  - port: 8080:80
+    nodeFilters:
+      - loadbalancer
+options:
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters:
+          - server:*
+      # Pin kubelet upstream resolver so CoreDNS (dnsPolicy: Default) does not
+      # inherit Docker network DNS, which can SERVFAIL on openrouter.ai/slack.com.
+      # App pods stay on ClusterFirst; CoreDNS forwards externally via resolv.conf.
+      - arg: --kubelet-arg=resolv-conf=/etc/agentium-resolv.conf
+        nodeFilters:
+          - server:*
+          - agent:*
+  # Set node container resolver too; containerd image pulls read node /etc/resolv.conf.
+  runtime:
+    extraArgs:
+      - arg: --dns=1.1.1.1
+        nodeFilters:
+          - server:*
+          - agent:*
+      - arg: --dns=8.8.8.8
+        nodeFilters:
+          - server:*
+          - agent:*
+files:
+  # Source path is relative to this k3d config file directory.
+  - source: resolv.conf
+    destination: /etc/agentium-resolv.conf
+    nodeFilters:
+      - server:*
+      - agent:*

@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "name": "telemetry-investigator",
+  "entry_point": "src/index.ts",
+  "signature": "telemetry-investigator@1.0.0",
+  "tools": [
+    "mcp/grafana/list_datasources",
+    "mcp/grafana/query_prometheus",
+    "mcp/grafana/query_loki_logs",
+    "mcp/grafana/get_annotations"
+  ],
+  "tags": ["demo", "maintenance", "telemetry", "scada", "grafana", "mcp", "investigator"],
+  "discovery": {
+    "description": "Demo telemetry investigator. Gathers SCADA sensor metrics, MES logs, and maintenance annotations for a bounded incident window.",
+    "capabilities": [
+      "maintenance:telemetry-investigate",
+      "evidence:scada-metrics",
+      "evidence:mes-logs",
+      "evidence:cmms-history"
+    ]
+  }
+}

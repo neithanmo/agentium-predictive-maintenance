@@ -1,0 +1,36 @@
+{
+    "version": "1.0.0",
+    "name": "maintenance-coordinator",
+    "entry_point": "src/index.ts",
+    "signature": "maintenance-coordinator@1.0.0",
+    "tools": [
+        "system/internal_a2a"
+    ],
+    "tags": [
+        "demo",
+        "maintenance",
+        "coordinator",
+        "grafana"
+    ],
+    "discovery": {
+        "description": "Demo maintenance coordinator for Grafana alert incidents. Subscribes to grafana.alert.v1, delegates evidence gathering, synthesizes report, and asks slack-notify to post a summary.",
+        "capabilities": [
+            "maintenance:coordinate",
+            "incident:synthesize",
+            "grafana-alert:handle"
+        ],
+        "subscriptions": [
+            {
+                "schema_versions": [
+                    "grafana.alert.v1"
+                ],
+                "source_kinds": [
+                    "grafana"
+                ],
+                "source_keys": [
+                    "grafana:local"
+                ]
+            }
+        ]
+    }
+}

@@ -1,0 +1,202 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-provider
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/component: provisioning
+    app.kubernetes.io/part-of: agentium-observability-demo
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: agentium-demo
+        orgId: 1
+        folder: Agentium Demo
+        type: file
+        disableDeletion: true
+        editable: false
+        allowUiUpdates: false
+        options:
+          path: /var/lib/grafana/dashboards/agentium-demo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/component: dashboards
+    app.kubernetes.io/part-of: agentium-observability-demo
+data:
+  scada-sensors.json: |
+    {
+      "title": "Agentium Demo — CVD Chamber SCADA",
+      "uid": "agentium-demo-scada",
+      "schemaVersion": 39,
+      "version": 1,
+      "timezone": "browser",
+      "time": {"from": "now-30m", "to": "now"},
+      "refresh": "10s",
+      "tags": ["agentium-demo", "scada", "predictive-maintenance"],
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Chamber temperature (°C)",
+          "description": "Alert threshold: 85 °C (HighChamberTemperature). Temperature is the symptom metric during coolant degradation.",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "unit": "celsius",
+              "custom": {"thresholdsStyle": {"mode": "line"}},
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "green", "value": null},
+                  {"color": "red", "value": 85}
+                ]
+              }
+            }
+          },
+          "targets": [
+            {
+              "expr": "scada_chamber_temperature_celsius{machine=~\".+\"}",
+              "legendFormat": "{{ `{{machine}}` }}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Coolant flow (L/min)",
+          "description": "Root-cause sensor — no Grafana alert. Coolant flow drop drives chamber temperature rise.",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "unit": "flowlpm",
+              "custom": {"thresholdsStyle": {"mode": "off"}}
+            }
+          },
+          "targets": [
+            {
+              "expr": "scada_coolant_flow_lpm{machine=~\".+\"}",
+              "legendFormat": "{{ `{{machine}}` }}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Vibration (mm/s)",
+          "description": "Alert threshold: 1.5 mm/s (HighVibration). Stays sub-threshold during coolant degradation.",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {"thresholdsStyle": {"mode": "line"}},
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "green", "value": null},
+                  {"color": "red", "value": 1.5}
+                ]
+              }
+            }
+          },
+          "targets": [
+            {
+              "expr": "scada_vibration_velocity_mm_s{machine=~\".+\"}",
+              "legendFormat": "{{ `{{machine}}` }}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Chamber pressure (kPa)",
+          "description": "Alert threshold: 105 kPa (HighChamberPressure). Fires during exhaust restriction scenario.",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "unit": "pressurekpa",
+              "custom": {"thresholdsStyle": {"mode": "line"}},
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "green", "value": null},
+                  {"color": "red", "value": 105}
+                ]
+              }
+            }
+          },
+          "targets": [
+            {
+              "expr": "scada_chamber_pressure_kpa{machine=~\".+\"}",
+              "legendFormat": "{{ `{{machine}}` }}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "stat",
+          "title": "stepper-sim scrape",
+          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 16},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "mappings": [
+                {"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}}
+              ],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "red", "value": null},
+                  {"color": "green", "value": 1}
+                ]
+              }
+            }
+          },
+          "options": {
+            "colorMode": "background",
+            "graphMode": "none",
+            "reduceOptions": {"calcs": ["lastNotNull"]}
+          },
+          "targets": [
+            {
+              "expr": "up{job=\"stepper-sim\"}",
+              "legendFormat": "{{ `{{job}}` }}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Wafer throughput (wafers/hr)",
+          "gridPos": {"h": 4, "w": 18, "x": 6, "y": 16},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {"thresholdsStyle": {"mode": "off"}}
+            }
+          },
+          "targets": [
+            {
+              "expr": "scada_wafer_throughput_per_hour{machine=~\".+\"}",
+              "legendFormat": "{{ `{{machine}}` }}",
+              "refId": "A"
+            }
+          ]
+        }
+      ]
+    }

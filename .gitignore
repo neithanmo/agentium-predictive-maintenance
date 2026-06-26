@@ -1,0 +1,42 @@
+# Secrets / local config
+.env
+.env.*
+!.env_example
+*.local
+*.local.*
+
+# Rust build output
+/target/
+**/target/
+
+# Agent/runtime local state
+.pi/
+.e2e-out/
+.run/
+*.log
+
+# Kubernetes / Helm local artifacts
+*.kubeconfig
+kubeconfig*
+values.local.yaml
+values.*.local.yaml
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Node / TypeScript transient deps if generated locally
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# Coverage / temp
+coverage/
+.tmp/
+tmp/
