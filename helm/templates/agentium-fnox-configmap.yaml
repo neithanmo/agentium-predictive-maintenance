@@ -20,6 +20,16 @@ data:
     if_missing = "warn"
     default = {{ .Values.agentiumRunner.model | quote }}
 
+    [secrets.BAML_TOOL_MODEL]
+    description = "Model id used by telemetry investigator tool-planning BAML calls"
+    if_missing = "warn"
+    default = {{ .Values.agentiumRunner.toolModel | default .Values.agentiumRunner.model | quote }}
+
+    [secrets.BAML_SYNTHESIS_MODEL]
+    description = "Model id used by telemetry investigator synthesis BAML calls"
+    if_missing = "warn"
+    default = {{ .Values.agentiumRunner.synthesisModel | default .Values.agentiumRunner.model | quote }}
+
     [secrets.GRAFANA_API_TOKEN]
     description = "Grafana service account token"
     if_missing = "ignore"

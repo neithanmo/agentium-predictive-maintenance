@@ -105,6 +105,12 @@ spec:
                   name: {{ $secretName }}
                   key: {{ .Values.existingSecrets.openrouterApiKeyKey }}
                   optional: false
+            - name: BAML_TEST_MODEL
+              value: {{ .Values.agentiumRunner.model | quote }}
+            - name: BAML_TOOL_MODEL
+              value: {{ .Values.agentiumRunner.toolModel | default .Values.agentiumRunner.model | quote }}
+            - name: BAML_SYNTHESIS_MODEL
+              value: {{ .Values.agentiumRunner.synthesisModel | default .Values.agentiumRunner.model | quote }}
             - name: GRAFANA_API_TOKEN
               valueFrom:
                 secretKeyRef:

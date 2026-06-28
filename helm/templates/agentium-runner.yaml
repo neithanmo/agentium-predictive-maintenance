@@ -110,6 +110,10 @@ spec:
                   optional: false
             - name: BAML_TEST_MODEL
               value: {{ .Values.agentiumRunner.model | quote }}
+            - name: BAML_TOOL_MODEL
+              value: {{ .Values.agentiumRunner.toolModel | default .Values.agentiumRunner.model | quote }}
+            - name: BAML_SYNTHESIS_MODEL
+              value: {{ .Values.agentiumRunner.synthesisModel | default .Values.agentiumRunner.model | quote }}
             - name: BAML_FNOX_CONFIG
               value: /etc/agentium/fnox.toml
 {{- if .Values.agentiumRunner.mcp.grafana.enabled }}
