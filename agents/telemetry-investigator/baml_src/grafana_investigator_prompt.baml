@@ -2,15 +2,18 @@
 //
 // TypeScript deterministically gathers the evidence pack: the alerting sensor +
 // the full correlation panel (Prometheus, incident + baseline windows), MES logs
-// (Loki), and maintenance / CMMS history (Grafana annotations).
+// (Loki), and recent maintenance / CMMS history (Grafana annotations).
 // `AnalyzeTelemetryEvidence` reads the transcript archives and emits a structured
 // TelemetryInvestigatorReport for the maintenance coordinator to synthesize.
 //
 // Available tools (read-only, mounted by manifest.json):
-//   mcp/grafana/list_datasources   — resolve Prometheus/Loki UIDs once.
-//   mcp/grafana/query_prometheus   — PromQL: baseline window vs incident window.
-//   mcp/grafana/query_loki_logs    — LogQL over the alert window (MES logs).
-//   mcp/grafana/get_annotations    — CMMS / service-history + window annotations.
+//   mcp/grafana/list_datasources              — resolve Prometheus/Loki UIDs once.
+//   mcp/grafana/search_dashboards              — find the SCADA dashboard when UID is unknown.
+//   mcp/grafana/get_dashboard_panel_queries    — inspect dashboard panel queries.
+//   mcp/grafana/run_panel_query                — run dashboard panels over incident/baseline windows.
+//   mcp/grafana/query_prometheus               — PromQL fallback: baseline window vs incident window.
+//   mcp/grafana/query_loki_logs                — LogQL over the alert window (MES logs).
+//   mcp/grafana/get_annotations                — recent CMMS / service-history + window annotations.
 //
 // SCADA topology hint (the whole point of the demo): the CVD chamber temperature
 // is regulated by coolant flow. The metric that ALERTS is the symptom; the root
@@ -73,7 +76,7 @@ class TelemetryInvestigatorReport {
 function DecideInvestigationAction(
   incident_brief: string,
   investigation_goal: string
-) -> McpGrafanaListDatasourcesSessionPlan | McpGrafanaQueryPrometheusSessionPlan | McpGrafanaQueryLokiLogsSessionPlan | McpGrafanaGetAnnotationsSessionPlan | string? {
+) -> McpGrafanaListDatasourcesSessionPlan | McpGrafanaSearchDashboardsSessionPlan | McpGrafanaGetDashboardPanelQueriesSessionPlan | McpGrafanaRunPanelQuerySessionPlan | McpGrafanaQueryPrometheusSessionPlan | McpGrafanaQueryLokiLogsSessionPlan | McpGrafanaGetAnnotationsSessionPlan | string? {
   client DefaultClient
   prompt #"
     You are the SCADA telemetry incident investigator. Coordinator delegated
@@ -92,22 +95,29 @@ function DecideInvestigationAction(
     type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
     tools available to you are listed at the top of this file's comment.
 
+    If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+    everything else: execute exactly the one tool/input named there, PageRead the
+    archive, Finish, and do NOT choose any other query from the broader checklist.
+
     Investigation shape (each outer step = one tool session). The delegated goal
     lists the exact series, windows, and queries you must cover — follow it
     literally. Pick the next tool by checking what is already materialised in the
     transcript and what is still missing. Higher-signal evidence first:
 
-    1. Prometheus over the INCIDENT window for the alert's primary (symptom) sensor.
-    2. Prometheus over a BASELINE window of the same sensor (so a delta exists).
-    3. Prometheus for EVERY OTHER SCADA sensor — including coolant flow — over BOTH
-       the incident AND baseline windows (the correlation panel that surfaces the
-       root; each sensor needs a baseline to classify it root vs normal).
-    4. Loki MES logs over the incident window.
-    5. Grafana annotations for maintenance / CMMS history + the incident window.
+    1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+       `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+       the same panels over the BASELINE window. These two `run_panel_query`
+       calls cover all four SCADA sensors with far fewer tool sessions.
+    2. If dashboard-panel execution is unavailable or fails, fall back to raw
+       Prometheus: query every SCADA sensor over BOTH incident and baseline
+       windows (the correlation panel that surfaces the root; each sensor needs a
+       baseline to classify it root vs normal).
+    3. Loki MES logs over the incident window.
+    4. Grafana annotations for recent maintenance / CMMS history + the incident window.
 
-    Completeness over brevity: gathering all four sensors across both windows plus
-    MES logs and annotations takes many sessions — that is expected and required.
-    Do not cut the panel short to save hops.
+    Completeness over brevity: gather all four sensors across both windows plus
+    MES logs and annotations. Prefer batched dashboard panel queries to avoid
+    per-sensor Prometheus sessions.
 
     Primary (symptom) sensor selection (in priority order — pick the FIRST match):
       a. `annotations.expr` present → query that PromQL verbatim over the
@@ -140,7 +150,8 @@ function DecideInvestigationAction(
 
     PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
     evidence — its line bodies only enter the transcript after you PageRead it
-    (offset=0, limit=120). Synthesis can only read and CITE materialised lines, so
+    (offset=0, and the `limit` named in the delegated goal — it varies per tool).
+    Synthesis can only read and CITE materialised lines, so
     a Send you never PageRead is wasted work and will be treated as missing.
 
     Stop rule: return `null` ONLY when the transcript contains MATERIALISED
@@ -148,7 +159,7 @@ function DecideInvestigationAction(
       - the primary (symptom) sensor over BOTH incident and baseline windows,
       - every other SCADA sensor (incl. coolant flow) over BOTH windows,
       - the Loki MES query over the incident window,
-      - the CMMS/maintenance + incident-window annotation queries.
+      - the recent CMMS/maintenance + incident-window annotation queries.
     FORBIDDEN to return `null` while any of these is still missing or un-read.
     Never re-issue an identical query. Never run a query whose answer is already
     materialised in the transcript.
@@ -161,12 +172,15 @@ function DecideInvestigationAction(
       If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
       use `endsAt = startsAt + 5m`.
     - Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
-    - Correlation panel PromQL (raw per-machine series over BOTH incident and
-      baseline windows): query any listed series not already covered by the
-      primary item; do NOT re-issue an identical primary query. Issue each series
-      VERBATIM as written below — keep `machine="<machine>"` an exact label match
-      (never a regex like `machine=~".+"`) and do NOT wrap the series in
-      `max()`/`avg()`/`sum()` or any other aggregation:
+    - Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+      `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+      `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+      incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+      temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+    - Raw Prometheus fallback (only when panel query is unavailable/failed): query
+      these per-machine series over BOTH incident and baseline windows. Issue each
+      series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+      regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
       `scada_chamber_temperature_celsius{machine="<machine>"}`,
       `scada_vibration_velocity_mm_s{machine="<machine>"}`,
       `scada_chamber_pressure_kpa{machine="<machine>"}`,
@@ -176,21 +190,21 @@ function DecideInvestigationAction(
       `direction="backward"`. Do not expand into label variants unless a visible
       archive says those exact labels are invalid.
     - Annotations: maintenance/CMMS history is in Grafana annotations tagged
-      `kind=cmms` + `machine=<machine>` (historical), and the incident span is
-      tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+      `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+      span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
     Within one session you may issue multiple PageRead/SearchRead ops to page
     deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
     `degraded`) before Finish. After EVERY Send you MUST PageRead
-    `last_archive_ref` with `offset=0, limit=120` before Finish so the line bodies
-    materialise into the transcript — skipping this leaves synthesis blind to that
-    archive.
+    `last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+    before Finish so the line bodies materialise into the transcript — skipping
+    this leaves synthesis blind to that archive.
 
     Runtime phase policy:
     - SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
     - ACT / status == "just_opened": emit Send with the minimal valid input
       derived from the incident envelope + transcript.
     - status == "done", last_step_op == "send": emit PageRead for
-      last_archive_ref with offset=0, limit=120.
+      last_archive_ref with offset=0 and the limit named in the delegated goal.
     - status == "done", last_step_op == "read": emit Finish.
     - last_completion == "INTERRUPTED": emit Abort when legal.
 
@@ -214,7 +228,7 @@ function DecideInvestigationAction(
 function AnalyzeTelemetryEvidence(
   incident_json: string,
 ) -> TelemetryInvestigatorReport {
-  client DefaultClient
+  client SynthesisClient
   prompt #"
     You are the SCADA telemetry investigator's synthesis step. Tool sessions for
     this investigation are already complete; their outputs are archived in the
@@ -237,16 +251,20 @@ function AnalyzeTelemetryEvidence(
     Required behaviour:
     1. Emit ONE `metrics` row per SCADA sensor that has archive evidence:
        temperature_celsius, vibration_mm_s, pressure_kpa, coolant_flow_lpm.
-       For each, read a peak/representative value from the incident-window
-       Prometheus archive and a baseline value from the baseline-window archive.
-       The planner gathered each sensor over BOTH windows; both archives are in the
-       transcript. Do not collapse the two archives into one value. Attach units
-       (°C, mm/s, kPa, L/min) and append the citing `@N:L` to `delta_summary`. Set
-       `trend` (rising | plateau | recovering | flat) from the within-incident shape
-       and `role` (root | symptom | correlated | normal). The alerting sensor that
-       is simply high is the `symptom`; the off-band non-alerting sensor that
-       explains it is the `root`. Use "n/a" for any value whose archive is missing
-       or un-read — never drop a sensor row, and never guess the number.
+       Preferred gather uses two `mcp/grafana/run_panel_query` archives: one
+       incident-window panel batch and one baseline-window panel batch. Those
+       archives are keyed by dashboard panel IDs: 1 chamber temperature, 2 coolant
+       flow, 3 vibration, 4 chamber pressure. Fallback gather may instead contain
+       individual `mcp/grafana/query_prometheus` archives per sensor/window. For
+       each sensor, read a peak/representative value from the incident-window
+       archive and a baseline value from the baseline-window archive. Do not
+       collapse incident and baseline into one value. Attach units (°C, mm/s, kPa,
+       L/min) and append the citing `@N:L` to `delta_summary`. Set `trend` (rising
+       | plateau | recovering | flat) from the within-incident shape and `role`
+       (root | symptom | correlated | normal). The alerting sensor that is simply
+       high is the `symptom`; the off-band non-alerting sensor that explains it is
+       the `root`. Use "n/a" for any value whose archive is missing or un-read —
+       never drop a sensor row, and never guess the number.
     2. HARD RULE — mes_samples anti-hallucination:
        - Set `mes_samples` to `[]` unless the transcript contains a MATERIALISED
          (PageRead/SearchRead) `@N` archive from tool `mcp/grafana/query_loki_logs`
@@ -312,7 +330,16 @@ function AnalyzeTelemetryEvidence(
 client DefaultClient {
   provider openai-generic
   options {
-    model env.BAML_TEST_MODEL
+    model "x-ai/grok-4.3"
+    base_url "https://openrouter.ai/api/v1"
+    api_key env.OPENROUTER_API_KEY
+  }
+}
+
+client SynthesisClient {
+  provider openai-generic
+  options {
+    model "x-ai/grok-4.3"
     base_url "https://openrouter.ai/api/v1"
     api_key env.OPENROUTER_API_KEY
   }

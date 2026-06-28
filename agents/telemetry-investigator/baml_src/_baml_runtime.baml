@@ -128,6 +128,10 @@ class McpGrafanaGetAnnotationsInput {
 
 type McpGrafanaGetAnnotationsOutput = OpaqueJson
 
+type McpGrafanaGetDashboardPanelQueriesInput = OpaqueJson
+
+type McpGrafanaGetDashboardPanelQueriesOutput = OpaqueJson
+
 class McpGrafanaListDatasourcesInput {
   limit int? @description("Maximum number of datasources to return (max 100)")
   offset int? @description("Number of datasources to skip for pagination")
@@ -160,6 +164,18 @@ class McpGrafanaQueryPrometheusInput {
 }
 
 type McpGrafanaQueryPrometheusOutput = OpaqueJson
+
+type McpGrafanaRunPanelQueryInput = OpaqueJson
+
+type McpGrafanaRunPanelQueryOutput = OpaqueJson
+
+class McpGrafanaSearchDashboardsInput {
+  limit int? @description("Maximum number of results to return (max 100)")
+  page int? @description("Page number for pagination (1-indexed)")
+  query string? @description("The query to search for")
+}
+
+type McpGrafanaSearchDashboardsOutput = OpaqueJson
 
 /// Tool card for mcp/grafana/list_datasources: metadata for polymorphic Open selection.
 class McpGrafanaListDatasourcesToolCard {
@@ -203,6 +219,141 @@ type McpGrafanaListDatasourcesSessionStep = McpGrafanaListDatasourcesOpenStep | 
 
 class McpGrafanaListDatasourcesSessionPlan {
   step McpGrafanaListDatasourcesSessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
+  citations string[] @description("Cite sources this output used. History: #N (session lines: user, assistant, tool calls). Archive: @N (Send/tool output only). Line-level: @N:L or @N:L1-L2 — use when a claim depends on specific lines, not a bare @N. Counter-evidence: prefix ! (e.g. !#N, !@N). Do not use # for archives or @ for history; namespaces differ.")
+}
+
+/// Tool card for mcp/grafana/search_dashboards: metadata for polymorphic Open selection.
+class McpGrafanaSearchDashboardsToolCard {
+  tool_name "mcp/grafana/search_dashboards"
+  description "Search for Grafana dashboards by a query string. Returns a list of matching dashboards with details like title, UID, folder, tags, and URL."
+  session_policy "Strict"
+  input_summary "{ limit?: integer, page?: integer, query?: string }"
+  tags string[] @description("Tool tags: mcp, mcp:grafana")
+}
+
+class McpGrafanaSearchDashboardsOpenStep {
+  op "Open"
+  tool_name "mcp/grafana/search_dashboards" @description("Tool to open")
+}
+
+class McpGrafanaSearchDashboardsSendStep {
+  op "Send"
+  input McpGrafanaSearchDashboardsInput @description("Payload for this step.")
+  citations string[] @description("Cite what informed this Send. Two namespaces (do not mix syntax): (1) History = transcript line numbers in this session; cite as #N only. Do not use @ on history refs; do not add :line to # (#N:L is invalid for history). (2) Archive = tool-result register; cite the handle from a prior Send as @N. Bare @N names the archive only, not text inside it; cite archive line content only as @N:L or @N:L1-L2 after PageRead or SearchRead returned those lines. Prefix ! on an entry for counter-evidence.")
+}
+
+class McpGrafanaSearchDashboardsSearchReadStep {
+  op "SearchRead"
+  input ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. Why: the summary line is not the text; this step materializes matching lines. If the prior read shows offset=, continue with that offset. For contiguous unfiltered text, use PageRead instead.")
+}
+
+class McpGrafanaSearchDashboardsPageReadStep {
+  op "PageRead"
+  input ArchivePageReadInput @description("PageRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a contiguous window: required archive_ref; omit grep. Why: the summary line is not the body; this step materializes lines. The host line may show offset= for the next page. For line filtering, use SearchRead.")
+}
+
+class McpGrafanaSearchDashboardsFinishStep {
+  op "Finish"
+}
+
+class McpGrafanaSearchDashboardsAbortStep {
+  op "Abort"
+}
+
+type McpGrafanaSearchDashboardsSessionStep = McpGrafanaSearchDashboardsOpenStep | McpGrafanaSearchDashboardsSendStep | McpGrafanaSearchDashboardsSearchReadStep | McpGrafanaSearchDashboardsPageReadStep | McpGrafanaSearchDashboardsFinishStep | McpGrafanaSearchDashboardsAbortStep
+
+class McpGrafanaSearchDashboardsSessionPlan {
+  step McpGrafanaSearchDashboardsSessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
+  citations string[] @description("Cite sources this output used. History: #N (session lines: user, assistant, tool calls). Archive: @N (Send/tool output only). Line-level: @N:L or @N:L1-L2 — use when a claim depends on specific lines, not a bare @N. Counter-evidence: prefix ! (e.g. !#N, !@N). Do not use # for archives or @ for history; namespaces differ.")
+}
+
+/// Tool card for mcp/grafana/get_dashboard_panel_queries: metadata for polymorphic Open selection.
+class McpGrafanaGetDashboardPanelQueriesToolCard {
+  tool_name "mcp/grafana/get_dashboard_panel_queries"
+  description "Retrieve panel queries from a Grafana dashboard. Supports all datasource types (Prometheus, Loki, CloudWatch, SQL, etc.) and row-nested panels. Optionally filter to a specific panel by ID with `panelId`. Optionally provide `variables` for template variable substitution, which populates `processedQuery` and `requiredVariables` fields. Returns an array of objects with fields: title, query (raw expression), datasource (object with uid and type), and optionally processedQuery, refId, and requiredVariables."
+  session_policy "Strict"
+  input_summary "OpaqueJson"
+  tags string[] @description("Tool tags: mcp, mcp:grafana")
+}
+
+class McpGrafanaGetDashboardPanelQueriesOpenStep {
+  op "Open"
+  tool_name "mcp/grafana/get_dashboard_panel_queries" @description("Tool to open")
+}
+
+class McpGrafanaGetDashboardPanelQueriesSendStep {
+  op "Send"
+  input McpGrafanaGetDashboardPanelQueriesInput @description("Payload for this step.")
+  citations string[] @description("Cite what informed this Send. Two namespaces (do not mix syntax): (1) History = transcript line numbers in this session; cite as #N only. Do not use @ on history refs; do not add :line to # (#N:L is invalid for history). (2) Archive = tool-result register; cite the handle from a prior Send as @N. Bare @N names the archive only, not text inside it; cite archive line content only as @N:L or @N:L1-L2 after PageRead or SearchRead returned those lines. Prefix ! on an entry for counter-evidence.")
+}
+
+class McpGrafanaGetDashboardPanelQueriesSearchReadStep {
+  op "SearchRead"
+  input ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. Why: the summary line is not the text; this step materializes matching lines. If the prior read shows offset=, continue with that offset. For contiguous unfiltered text, use PageRead instead.")
+}
+
+class McpGrafanaGetDashboardPanelQueriesPageReadStep {
+  op "PageRead"
+  input ArchivePageReadInput @description("PageRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a contiguous window: required archive_ref; omit grep. Why: the summary line is not the body; this step materializes lines. The host line may show offset= for the next page. For line filtering, use SearchRead.")
+}
+
+class McpGrafanaGetDashboardPanelQueriesFinishStep {
+  op "Finish"
+}
+
+class McpGrafanaGetDashboardPanelQueriesAbortStep {
+  op "Abort"
+}
+
+type McpGrafanaGetDashboardPanelQueriesSessionStep = McpGrafanaGetDashboardPanelQueriesOpenStep | McpGrafanaGetDashboardPanelQueriesSendStep | McpGrafanaGetDashboardPanelQueriesSearchReadStep | McpGrafanaGetDashboardPanelQueriesPageReadStep | McpGrafanaGetDashboardPanelQueriesFinishStep | McpGrafanaGetDashboardPanelQueriesAbortStep
+
+class McpGrafanaGetDashboardPanelQueriesSessionPlan {
+  step McpGrafanaGetDashboardPanelQueriesSessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
+  citations string[] @description("Cite sources this output used. History: #N (session lines: user, assistant, tool calls). Archive: @N (Send/tool output only). Line-level: @N:L or @N:L1-L2 — use when a claim depends on specific lines, not a bare @N. Counter-evidence: prefix ! (e.g. !#N, !@N). Do not use # for archives or @ for history; namespaces differ.")
+}
+
+/// Tool card for mcp/grafana/run_panel_query: metadata for polymorphic Open selection.
+class McpGrafanaRunPanelQueryToolCard {
+  tool_name "mcp/grafana/run_panel_query"
+  description "Executes one or more dashboard panel queries with optional time range and variable overrides. Accepts an array of panel IDs to query in a single call. Fetches the dashboard\\, extracts queries from the specified panels\\, substitutes template variables and Grafana macros ($__range\\, $__rate_interval\\, $__interval)\\, and routes to the appropriate datasource (Prometheus\\, Loki\\, ClickHouse\\, CloudWatch\\, or InfluxDB). Returns results keyed by panel ID - partial failures are allowed (some panels can succeed while others fail). Use get_dashboard_summary first to find panel IDs. If a panel uses a template variable datasource you cannot access\\, provide datasourceUid and datasourceType to override."
+  session_policy "Strict"
+  input_summary "OpaqueJson"
+  tags string[] @description("Tool tags: mcp, mcp:grafana")
+}
+
+class McpGrafanaRunPanelQueryOpenStep {
+  op "Open"
+  tool_name "mcp/grafana/run_panel_query" @description("Tool to open")
+}
+
+class McpGrafanaRunPanelQuerySendStep {
+  op "Send"
+  input McpGrafanaRunPanelQueryInput @description("Payload for this step.")
+  citations string[] @description("Cite what informed this Send. Two namespaces (do not mix syntax): (1) History = transcript line numbers in this session; cite as #N only. Do not use @ on history refs; do not add :line to # (#N:L is invalid for history). (2) Archive = tool-result register; cite the handle from a prior Send as @N. Bare @N names the archive only, not text inside it; cite archive line content only as @N:L or @N:L1-L2 after PageRead or SearchRead returned those lines. Prefix ! on an entry for counter-evidence.")
+}
+
+class McpGrafanaRunPanelQuerySearchReadStep {
+  op "SearchRead"
+  input ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. Why: the summary line is not the text; this step materializes matching lines. If the prior read shows offset=, continue with that offset. For contiguous unfiltered text, use PageRead instead.")
+}
+
+class McpGrafanaRunPanelQueryPageReadStep {
+  op "PageRead"
+  input ArchivePageReadInput @description("PageRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a contiguous window: required archive_ref; omit grep. Why: the summary line is not the body; this step materializes lines. The host line may show offset= for the next page. For line filtering, use SearchRead.")
+}
+
+class McpGrafanaRunPanelQueryFinishStep {
+  op "Finish"
+}
+
+class McpGrafanaRunPanelQueryAbortStep {
+  op "Abort"
+}
+
+type McpGrafanaRunPanelQuerySessionStep = McpGrafanaRunPanelQueryOpenStep | McpGrafanaRunPanelQuerySendStep | McpGrafanaRunPanelQuerySearchReadStep | McpGrafanaRunPanelQueryPageReadStep | McpGrafanaRunPanelQueryFinishStep | McpGrafanaRunPanelQueryAbortStep
+
+class McpGrafanaRunPanelQuerySessionPlan {
+  step McpGrafanaRunPanelQuerySessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
   citations string[] @description("Cite sources this output used. History: #N (session lines: user, assistant, tool calls). Archive: @N (Send/tool output only). Line-level: @N:L or @N:L1-L2 — use when a claim depends on specific lines, not a bare @N. Counter-evidence: prefix ! (e.g. !#N, !@N). Do not use # for archives or @ for history; namespaces differ.")
 }
 
@@ -346,10 +497,10 @@ class McpGrafanaGetAnnotationsSessionPlan {
 // ── builder: polymorphic session unions (from IR) ──
 
 /// Polymorphic Open step for DecideInvestigationAction: selects a tool and opens a session.
-/// See McpGrafanaGetAnnotationsToolCard, McpGrafanaListDatasourcesToolCard, McpGrafanaQueryLokiLogsToolCard, McpGrafanaQueryPrometheusToolCard for tool capabilities.
+/// See McpGrafanaGetAnnotationsToolCard, McpGrafanaGetDashboardPanelQueriesToolCard, McpGrafanaListDatasourcesToolCard, McpGrafanaQueryLokiLogsToolCard, McpGrafanaQueryPrometheusToolCard, McpGrafanaRunPanelQueryToolCard, McpGrafanaSearchDashboardsToolCard for tool capabilities.
 class DecideInvestigationActionOpenStep {
   op "Open"
-  tool_name ("mcp/grafana/get_annotations" | "mcp/grafana/list_datasources" | "mcp/grafana/query_loki_logs" | "mcp/grafana/query_prometheus") @description("Which tool to open. See ToolCard classes for capabilities.")
+  tool_name ("mcp/grafana/get_annotations" | "mcp/grafana/get_dashboard_panel_queries" | "mcp/grafana/list_datasources" | "mcp/grafana/query_loki_logs" | "mcp/grafana/query_prometheus" | "mcp/grafana/run_panel_query" | "mcp/grafana/search_dashboards") @description("Which tool to open. See ToolCard classes for capabilities.")
 }
 
 /// Session plan for DecideInvestigationAction: polymorphic tool selection via Open.
@@ -370,7 +521,7 @@ function DecideInvestigationAction__entry(
   incident_brief: string,
   investigation_goal: string,
   session_context: SessionContext
-) -> ArchivePageReadStep | ArchiveSearchReadStep | McpGrafanaGetAnnotationsOpenStep | McpGrafanaListDatasourcesOpenStep | McpGrafanaQueryLokiLogsOpenStep | McpGrafanaQueryPrometheusOpenStep | ReadOnlyFinishStep {
+) -> ArchivePageReadStep | ArchiveSearchReadStep | McpGrafanaGetAnnotationsOpenStep | McpGrafanaGetDashboardPanelQueriesOpenStep | McpGrafanaListDatasourcesOpenStep | McpGrafanaQueryLokiLogsOpenStep | McpGrafanaQueryPrometheusOpenStep | McpGrafanaRunPanelQueryOpenStep | McpGrafanaSearchDashboardsOpenStep | ReadOnlyFinishStep {
 
   client DefaultClient
   prompt #"Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
@@ -403,22 +554,29 @@ You drive ONE tool session per outer hop. The runtime narrows your return
 type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
 tools available to you are listed at the top of this file's comment.
 
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
 Investigation shape (each outer step = one tool session). The delegated goal
 lists the exact series, windows, and queries you must cover — follow it
 literally. Pick the next tool by checking what is already materialised in the
 transcript and what is still missing. Higher-signal evidence first:
 
-1. Prometheus over the INCIDENT window for the alert's primary (symptom) sensor.
-2. Prometheus over a BASELINE window of the same sensor (so a delta exists).
-3. Prometheus for EVERY OTHER SCADA sensor — including coolant flow — over BOTH
-   the incident AND baseline windows (the correlation panel that surfaces the
-   root; each sensor needs a baseline to classify it root vs normal).
-4. Loki MES logs over the incident window.
-5. Grafana annotations for maintenance / CMMS history + the incident window.
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
 
-Completeness over brevity: gathering all four sensors across both windows plus
-MES logs and annotations takes many sessions — that is expected and required.
-Do not cut the panel short to save hops.
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
 
 Primary (symptom) sensor selection (in priority order — pick the FIRST match):
   a. `annotations.expr` present → query that PromQL verbatim over the
@@ -451,7 +609,8 @@ SAME query for pagination (has_more) before Finish.
 
 PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
 evidence — its line bodies only enter the transcript after you PageRead it
-(offset=0, limit=120). Synthesis can only read and CITE materialised lines, so
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
 a Send you never PageRead is wasted work and will be treated as missing.
 
 Stop rule: return `null` ONLY when the transcript contains MATERIALISED
@@ -459,7 +618,7 @@ Stop rule: return `null` ONLY when the transcript contains MATERIALISED
   - the primary (symptom) sensor over BOTH incident and baseline windows,
   - every other SCADA sensor (incl. coolant flow) over BOTH windows,
   - the Loki MES query over the incident window,
-  - the CMMS/maintenance + incident-window annotation queries.
+  - the recent CMMS/maintenance + incident-window annotation queries.
 FORBIDDEN to return `null` while any of these is still missing or un-read.
 Never re-issue an identical query. Never run a query whose answer is already
 materialised in the transcript.
@@ -472,12 +631,15 @@ Tool input recipes:
   If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
   use `endsAt = startsAt + 5m`.
 - Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
-- Correlation panel PromQL (raw per-machine series over BOTH incident and
-  baseline windows): query any listed series not already covered by the
-  primary item; do NOT re-issue an identical primary query. Issue each series
-  VERBATIM as written below — keep `machine="<machine>"` an exact label match
-  (never a regex like `machine=~".+"`) and do NOT wrap the series in
-  `max()`/`avg()`/`sum()` or any other aggregation:
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
   `scada_chamber_temperature_celsius{machine="<machine>"}`,
   `scada_vibration_velocity_mm_s{machine="<machine>"}`,
   `scada_chamber_pressure_kpa{machine="<machine>"}`,
@@ -487,21 +649,21 @@ Tool input recipes:
   `direction="backward"`. Do not expand into label variants unless a visible
   archive says those exact labels are invalid.
 - Annotations: maintenance/CMMS history is in Grafana annotations tagged
-  `kind=cmms` + `machine=<machine>` (historical), and the incident span is
-  tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
 Within one session you may issue multiple PageRead/SearchRead ops to page
 deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
 `degraded`) before Finish. After EVERY Send you MUST PageRead
-`last_archive_ref` with `offset=0, limit=120` before Finish so the line bodies
-materialise into the transcript — skipping this leaves synthesis blind to that
-archive.
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
 
 Runtime phase policy:
 - SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
 - ACT / status == "just_opened": emit Send with the minimal valid input
   derived from the incident envelope + transcript.
 - status == "done", last_step_op == "send": emit PageRead for
-  last_archive_ref with offset=0, limit=120.
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
 - status == "done", last_step_op == "read": emit Finish.
 - last_completion == "INTERRUPTED": emit Abort when legal.
 
@@ -514,15 +676,18 @@ Current FSM state from the host:
 - last_archive_ref: {{ session_context.last_archive_ref }}
 - last_output_header: {{ session_context.last_output_header }}
 
-Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | McpGrafanaGetAnnotationsOpenStep | McpGrafanaListDatasourcesOpenStep | McpGrafanaQueryLokiLogsOpenStep | McpGrafanaQueryPrometheusOpenStep | ReadOnlyFinishStep`.
+Return exactly one JSON object of type `ArchivePageReadStep | ArchiveSearchReadStep | McpGrafanaGetAnnotationsOpenStep | McpGrafanaGetDashboardPanelQueriesOpenStep | McpGrafanaListDatasourcesOpenStep | McpGrafanaQueryLokiLogsOpenStep | McpGrafanaQueryPrometheusOpenStep | McpGrafanaRunPanelQueryOpenStep | McpGrafanaSearchDashboardsOpenStep | ReadOnlyFinishStep`.
 
 Choose the matching object type.
 - `ArchivePageReadStep` uses fields like `input`
 - `ArchiveSearchReadStep` uses fields like `input`
 - `McpGrafanaGetAnnotationsOpenStep`
+- `McpGrafanaGetDashboardPanelQueriesOpenStep`
 - `McpGrafanaListDatasourcesOpenStep`
 - `McpGrafanaQueryLokiLogsOpenStep`
 - `McpGrafanaQueryPrometheusOpenStep`
+- `McpGrafanaRunPanelQueryOpenStep`
+- `McpGrafanaSearchDashboardsOpenStep`
 - `ReadOnlyFinishStep` uses fields like `reply`
 Do not mix fields from different object shapes.
 Do not add text before or after the JSON object.
@@ -571,22 +736,29 @@ You drive ONE tool session per outer hop. The runtime narrows your return
 type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
 tools available to you are listed at the top of this file's comment.
 
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
 Investigation shape (each outer step = one tool session). The delegated goal
 lists the exact series, windows, and queries you must cover — follow it
 literally. Pick the next tool by checking what is already materialised in the
 transcript and what is still missing. Higher-signal evidence first:
 
-1. Prometheus over the INCIDENT window for the alert's primary (symptom) sensor.
-2. Prometheus over a BASELINE window of the same sensor (so a delta exists).
-3. Prometheus for EVERY OTHER SCADA sensor — including coolant flow — over BOTH
-   the incident AND baseline windows (the correlation panel that surfaces the
-   root; each sensor needs a baseline to classify it root vs normal).
-4. Loki MES logs over the incident window.
-5. Grafana annotations for maintenance / CMMS history + the incident window.
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
 
-Completeness over brevity: gathering all four sensors across both windows plus
-MES logs and annotations takes many sessions — that is expected and required.
-Do not cut the panel short to save hops.
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
 
 Primary (symptom) sensor selection (in priority order — pick the FIRST match):
   a. `annotations.expr` present → query that PromQL verbatim over the
@@ -619,7 +791,8 @@ SAME query for pagination (has_more) before Finish.
 
 PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
 evidence — its line bodies only enter the transcript after you PageRead it
-(offset=0, limit=120). Synthesis can only read and CITE materialised lines, so
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
 a Send you never PageRead is wasted work and will be treated as missing.
 
 Stop rule: return `null` ONLY when the transcript contains MATERIALISED
@@ -627,7 +800,7 @@ Stop rule: return `null` ONLY when the transcript contains MATERIALISED
   - the primary (symptom) sensor over BOTH incident and baseline windows,
   - every other SCADA sensor (incl. coolant flow) over BOTH windows,
   - the Loki MES query over the incident window,
-  - the CMMS/maintenance + incident-window annotation queries.
+  - the recent CMMS/maintenance + incident-window annotation queries.
 FORBIDDEN to return `null` while any of these is still missing or un-read.
 Never re-issue an identical query. Never run a query whose answer is already
 materialised in the transcript.
@@ -640,12 +813,15 @@ Tool input recipes:
   If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
   use `endsAt = startsAt + 5m`.
 - Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
-- Correlation panel PromQL (raw per-machine series over BOTH incident and
-  baseline windows): query any listed series not already covered by the
-  primary item; do NOT re-issue an identical primary query. Issue each series
-  VERBATIM as written below — keep `machine="<machine>"` an exact label match
-  (never a regex like `machine=~".+"`) and do NOT wrap the series in
-  `max()`/`avg()`/`sum()` or any other aggregation:
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
   `scada_chamber_temperature_celsius{machine="<machine>"}`,
   `scada_vibration_velocity_mm_s{machine="<machine>"}`,
   `scada_chamber_pressure_kpa{machine="<machine>"}`,
@@ -655,21 +831,21 @@ Tool input recipes:
   `direction="backward"`. Do not expand into label variants unless a visible
   archive says those exact labels are invalid.
 - Annotations: maintenance/CMMS history is in Grafana annotations tagged
-  `kind=cmms` + `machine=<machine>` (historical), and the incident span is
-  tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
 Within one session you may issue multiple PageRead/SearchRead ops to page
 deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
 `degraded`) before Finish. After EVERY Send you MUST PageRead
-`last_archive_ref` with `offset=0, limit=120` before Finish so the line bodies
-materialise into the transcript — skipping this leaves synthesis blind to that
-archive.
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
 
 Runtime phase policy:
 - SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
 - ACT / status == "just_opened": emit Send with the minimal valid input
   derived from the incident envelope + transcript.
 - status == "done", last_step_op == "send": emit PageRead for
-  last_archive_ref with offset=0, limit=120.
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
 - status == "done", last_step_op == "read": emit Finish.
 - last_completion == "INTERRUPTED": emit Abort when legal.
 
@@ -683,6 +859,179 @@ Current FSM state from the host:
 - last_output_header: {{ session_context.last_output_header }}
 
 Return exactly one JSON object of type `McpGrafanaGetAnnotationsAbortStep | McpGrafanaGetAnnotationsFinishStep | McpGrafanaGetAnnotationsPageReadStep | McpGrafanaGetAnnotationsSearchReadStep | McpGrafanaGetAnnotationsSendStep`.
+
+Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Do not add text before or after the JSON object.
+
+Phase policy:
+- Derived state rule: this active return union has no `Open` variant.
+- After Send completes with status done, use PageRead or SearchRead on last_archive_ref when archive lines are needed; otherwise emit Finish.
+- Never re-Send identical input after a Done; re-Send only for pagination (has_more) or a genuinely different query.
+"#
+
+}
+
+/// Active step executor: stable prefix, transcript, task body, compact contract, and phase policy.
+function DecideInvestigationAction__active__mcp_grafana_get_dashboard_panel_queries(
+  incident_brief: string,
+  investigation_goal: string,
+  session_context: SessionContext
+) -> McpGrafanaGetDashboardPanelQueriesSendStep | McpGrafanaGetDashboardPanelQueriesSearchReadStep | McpGrafanaGetDashboardPanelQueriesPageReadStep | McpGrafanaGetDashboardPanelQueriesFinishStep | McpGrafanaGetDashboardPanelQueriesAbortStep {
+
+  client DefaultClient
+  prompt #"Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
+Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
+
+{% if ctx.tags['tool_schema_prelude'] %}
+Tool and operation types:
+{{ ctx.tags['tool_schema_prelude'] }}
+
+{% endif %}
+{% if ctx.tags['conversation_transcript'] %}
+Session history:
+{{ ctx.tags['conversation_transcript'] }}
+{% endif %}
+Current step instructions:
+
+You are the SCADA telemetry incident investigator. Coordinator delegated
+this goal:
+{{ investigation_goal }}
+
+Incident envelope:
+{{ incident_brief }}
+
+Topology hint: the CVD chamber temperature is regulated by coolant flow.
+The metric that ALERTS is the symptom; the root cause is usually a DIFFERENT,
+non-alerting sensor (coolant flow has NO alert). Your job is to find the root
+sensor among the correlated readings, not to restate the alerting metric.
+
+You drive ONE tool session per outer hop. The runtime narrows your return
+type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
+tools available to you are listed at the top of this file's comment.
+
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
+Investigation shape (each outer step = one tool session). The delegated goal
+lists the exact series, windows, and queries you must cover — follow it
+literally. Pick the next tool by checking what is already materialised in the
+transcript and what is still missing. Higher-signal evidence first:
+
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
+
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
+
+Primary (symptom) sensor selection (in priority order — pick the FIRST match):
+  a. `annotations.expr` present → query that PromQL verbatim over the
+     incident window. This is the alert's own rule expression and is the
+     strongest signal of what fired.
+  b. Else `labels.promql` present → query that PromQL verbatim.
+  c. Else `labels.metric == "temperature_celsius"` → query
+     scada_chamber_temperature_celsius{machine="<machine>"}
+  d. Else `labels.metric == "vibration_mm_s"` → query
+     scada_vibration_velocity_mm_s{machine="<machine>"}
+  e. Else `labels.metric == "pressure_kpa"` → query
+     scada_chamber_pressure_kpa{machine="<machine>"}
+  f. Else fall back to (c) chamber temperature as the demo default.
+Coolant flow (scada_coolant_flow_lpm) NEVER alerts, so it is never the
+primary; it is the prime root-cause candidate you must pull in the
+correlation panel (step 3).
+
+Session lifecycle (CRITICAL — read carefully): MCP tool sessions are
+SINGLE-SHOT. The ONLY valid shape for a query is
+Open -> Send -> PageRead -> Finish. After the PageRead (status "done",
+last_step_op "read") you MUST emit Finish to close the session, then emit a
+fresh Open for the NEXT query. NEVER emit a second Send inside an already-open
+session — not even for a genuinely different query: the session is closed once
+the first Send completes, and a second Send fails with "MCP session already
+closed", which ABORTS the entire investigation. Gathering the full panel
+therefore means MANY separate Open->Send->PageRead->Finish cycles, one query
+each — that is expected and required. This overrides any generic hint that you
+may "re-Send a different query" in the same session; you may only re-Send the
+SAME query for pagination (has_more) before Finish.
+
+PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
+evidence — its line bodies only enter the transcript after you PageRead it
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
+a Send you never PageRead is wasted work and will be treated as missing.
+
+Stop rule: return `null` ONLY when the transcript contains MATERIALISED
+(Send + PageRead) archives for ALL of:
+  - the primary (symptom) sensor over BOTH incident and baseline windows,
+  - every other SCADA sensor (incl. coolant flow) over BOTH windows,
+  - the Loki MES query over the incident window,
+  - the recent CMMS/maintenance + incident-window annotation queries.
+FORBIDDEN to return `null` while any of these is still missing or un-read.
+Never re-issue an identical query. Never run a query whose answer is already
+materialised in the transcript.
+
+Tool input recipes:
+- Use the well-known datasource UIDs `"prometheus"` and `"loki"` directly;
+  do NOT call list_datasources unless the transcript shows those UIDs are
+  invalid.
+- Incident window: `startsAt - 30s … endsAt + 90s`, `stepSeconds=15`.
+  If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
+  use `endsAt = startsAt + 5m`.
+- Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
+  `scada_chamber_temperature_celsius{machine="<machine>"}`,
+  `scada_vibration_velocity_mm_s{machine="<machine>"}`,
+  `scada_chamber_pressure_kpa{machine="<machine>"}`,
+  `scada_coolant_flow_lpm{machine="<machine>"}`.
+- Loki MES logs: runtime already queries bounded MES evidence
+  `{service="stepper-sim", log_kind="mes"} | json` with `limit≤10`,
+  `direction="backward"`. Do not expand into label variants unless a visible
+  archive says those exact labels are invalid.
+- Annotations: maintenance/CMMS history is in Grafana annotations tagged
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+Within one session you may issue multiple PageRead/SearchRead ops to page
+deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
+`degraded`) before Finish. After EVERY Send you MUST PageRead
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
+
+Runtime phase policy:
+- SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
+- ACT / status == "just_opened": emit Send with the minimal valid input
+  derived from the incident envelope + transcript.
+- status == "done", last_step_op == "send": emit PageRead for
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
+- status == "done", last_step_op == "read": emit Finish.
+- last_completion == "INTERRUPTED": emit Abort when legal.
+
+Output: ONE JSON object matching the narrowed return type, OR the literal
+`null` to end the investigation. No prose, no markdown.
+
+Current FSM state from the host:
+- status: {{ session_context.status }}
+- last_step_op: {{ session_context.last_step_op }}
+- last_archive_ref: {{ session_context.last_archive_ref }}
+- last_output_header: {{ session_context.last_output_header }}
+
+Return exactly one JSON object of type `McpGrafanaGetDashboardPanelQueriesAbortStep | McpGrafanaGetDashboardPanelQueriesFinishStep | McpGrafanaGetDashboardPanelQueriesPageReadStep | McpGrafanaGetDashboardPanelQueriesSearchReadStep | McpGrafanaGetDashboardPanelQueriesSendStep`.
 
 Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
 Do not add text before or after the JSON object.
@@ -733,22 +1082,29 @@ You drive ONE tool session per outer hop. The runtime narrows your return
 type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
 tools available to you are listed at the top of this file's comment.
 
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
 Investigation shape (each outer step = one tool session). The delegated goal
 lists the exact series, windows, and queries you must cover — follow it
 literally. Pick the next tool by checking what is already materialised in the
 transcript and what is still missing. Higher-signal evidence first:
 
-1. Prometheus over the INCIDENT window for the alert's primary (symptom) sensor.
-2. Prometheus over a BASELINE window of the same sensor (so a delta exists).
-3. Prometheus for EVERY OTHER SCADA sensor — including coolant flow — over BOTH
-   the incident AND baseline windows (the correlation panel that surfaces the
-   root; each sensor needs a baseline to classify it root vs normal).
-4. Loki MES logs over the incident window.
-5. Grafana annotations for maintenance / CMMS history + the incident window.
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
 
-Completeness over brevity: gathering all four sensors across both windows plus
-MES logs and annotations takes many sessions — that is expected and required.
-Do not cut the panel short to save hops.
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
 
 Primary (symptom) sensor selection (in priority order — pick the FIRST match):
   a. `annotations.expr` present → query that PromQL verbatim over the
@@ -781,7 +1137,8 @@ SAME query for pagination (has_more) before Finish.
 
 PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
 evidence — its line bodies only enter the transcript after you PageRead it
-(offset=0, limit=120). Synthesis can only read and CITE materialised lines, so
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
 a Send you never PageRead is wasted work and will be treated as missing.
 
 Stop rule: return `null` ONLY when the transcript contains MATERIALISED
@@ -789,7 +1146,7 @@ Stop rule: return `null` ONLY when the transcript contains MATERIALISED
   - the primary (symptom) sensor over BOTH incident and baseline windows,
   - every other SCADA sensor (incl. coolant flow) over BOTH windows,
   - the Loki MES query over the incident window,
-  - the CMMS/maintenance + incident-window annotation queries.
+  - the recent CMMS/maintenance + incident-window annotation queries.
 FORBIDDEN to return `null` while any of these is still missing or un-read.
 Never re-issue an identical query. Never run a query whose answer is already
 materialised in the transcript.
@@ -802,12 +1159,15 @@ Tool input recipes:
   If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
   use `endsAt = startsAt + 5m`.
 - Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
-- Correlation panel PromQL (raw per-machine series over BOTH incident and
-  baseline windows): query any listed series not already covered by the
-  primary item; do NOT re-issue an identical primary query. Issue each series
-  VERBATIM as written below — keep `machine="<machine>"` an exact label match
-  (never a regex like `machine=~".+"`) and do NOT wrap the series in
-  `max()`/`avg()`/`sum()` or any other aggregation:
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
   `scada_chamber_temperature_celsius{machine="<machine>"}`,
   `scada_vibration_velocity_mm_s{machine="<machine>"}`,
   `scada_chamber_pressure_kpa{machine="<machine>"}`,
@@ -817,21 +1177,21 @@ Tool input recipes:
   `direction="backward"`. Do not expand into label variants unless a visible
   archive says those exact labels are invalid.
 - Annotations: maintenance/CMMS history is in Grafana annotations tagged
-  `kind=cmms` + `machine=<machine>` (historical), and the incident span is
-  tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
 Within one session you may issue multiple PageRead/SearchRead ops to page
 deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
 `degraded`) before Finish. After EVERY Send you MUST PageRead
-`last_archive_ref` with `offset=0, limit=120` before Finish so the line bodies
-materialise into the transcript — skipping this leaves synthesis blind to that
-archive.
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
 
 Runtime phase policy:
 - SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
 - ACT / status == "just_opened": emit Send with the minimal valid input
   derived from the incident envelope + transcript.
 - status == "done", last_step_op == "send": emit PageRead for
-  last_archive_ref with offset=0, limit=120.
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
 - status == "done", last_step_op == "read": emit Finish.
 - last_completion == "INTERRUPTED": emit Abort when legal.
 
@@ -895,22 +1255,29 @@ You drive ONE tool session per outer hop. The runtime narrows your return
 type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
 tools available to you are listed at the top of this file's comment.
 
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
 Investigation shape (each outer step = one tool session). The delegated goal
 lists the exact series, windows, and queries you must cover — follow it
 literally. Pick the next tool by checking what is already materialised in the
 transcript and what is still missing. Higher-signal evidence first:
 
-1. Prometheus over the INCIDENT window for the alert's primary (symptom) sensor.
-2. Prometheus over a BASELINE window of the same sensor (so a delta exists).
-3. Prometheus for EVERY OTHER SCADA sensor — including coolant flow — over BOTH
-   the incident AND baseline windows (the correlation panel that surfaces the
-   root; each sensor needs a baseline to classify it root vs normal).
-4. Loki MES logs over the incident window.
-5. Grafana annotations for maintenance / CMMS history + the incident window.
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
 
-Completeness over brevity: gathering all four sensors across both windows plus
-MES logs and annotations takes many sessions — that is expected and required.
-Do not cut the panel short to save hops.
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
 
 Primary (symptom) sensor selection (in priority order — pick the FIRST match):
   a. `annotations.expr` present → query that PromQL verbatim over the
@@ -943,7 +1310,8 @@ SAME query for pagination (has_more) before Finish.
 
 PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
 evidence — its line bodies only enter the transcript after you PageRead it
-(offset=0, limit=120). Synthesis can only read and CITE materialised lines, so
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
 a Send you never PageRead is wasted work and will be treated as missing.
 
 Stop rule: return `null` ONLY when the transcript contains MATERIALISED
@@ -951,7 +1319,7 @@ Stop rule: return `null` ONLY when the transcript contains MATERIALISED
   - the primary (symptom) sensor over BOTH incident and baseline windows,
   - every other SCADA sensor (incl. coolant flow) over BOTH windows,
   - the Loki MES query over the incident window,
-  - the CMMS/maintenance + incident-window annotation queries.
+  - the recent CMMS/maintenance + incident-window annotation queries.
 FORBIDDEN to return `null` while any of these is still missing or un-read.
 Never re-issue an identical query. Never run a query whose answer is already
 materialised in the transcript.
@@ -964,12 +1332,15 @@ Tool input recipes:
   If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
   use `endsAt = startsAt + 5m`.
 - Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
-- Correlation panel PromQL (raw per-machine series over BOTH incident and
-  baseline windows): query any listed series not already covered by the
-  primary item; do NOT re-issue an identical primary query. Issue each series
-  VERBATIM as written below — keep `machine="<machine>"` an exact label match
-  (never a regex like `machine=~".+"`) and do NOT wrap the series in
-  `max()`/`avg()`/`sum()` or any other aggregation:
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
   `scada_chamber_temperature_celsius{machine="<machine>"}`,
   `scada_vibration_velocity_mm_s{machine="<machine>"}`,
   `scada_chamber_pressure_kpa{machine="<machine>"}`,
@@ -979,21 +1350,21 @@ Tool input recipes:
   `direction="backward"`. Do not expand into label variants unless a visible
   archive says those exact labels are invalid.
 - Annotations: maintenance/CMMS history is in Grafana annotations tagged
-  `kind=cmms` + `machine=<machine>` (historical), and the incident span is
-  tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
 Within one session you may issue multiple PageRead/SearchRead ops to page
 deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
 `degraded`) before Finish. After EVERY Send you MUST PageRead
-`last_archive_ref` with `offset=0, limit=120` before Finish so the line bodies
-materialise into the transcript — skipping this leaves synthesis blind to that
-archive.
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
 
 Runtime phase policy:
 - SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
 - ACT / status == "just_opened": emit Send with the minimal valid input
   derived from the incident envelope + transcript.
 - status == "done", last_step_op == "send": emit PageRead for
-  last_archive_ref with offset=0, limit=120.
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
 - status == "done", last_step_op == "read": emit Finish.
 - last_completion == "INTERRUPTED": emit Abort when legal.
 
@@ -1057,22 +1428,29 @@ You drive ONE tool session per outer hop. The runtime narrows your return
 type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
 tools available to you are listed at the top of this file's comment.
 
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
 Investigation shape (each outer step = one tool session). The delegated goal
 lists the exact series, windows, and queries you must cover — follow it
 literally. Pick the next tool by checking what is already materialised in the
 transcript and what is still missing. Higher-signal evidence first:
 
-1. Prometheus over the INCIDENT window for the alert's primary (symptom) sensor.
-2. Prometheus over a BASELINE window of the same sensor (so a delta exists).
-3. Prometheus for EVERY OTHER SCADA sensor — including coolant flow — over BOTH
-   the incident AND baseline windows (the correlation panel that surfaces the
-   root; each sensor needs a baseline to classify it root vs normal).
-4. Loki MES logs over the incident window.
-5. Grafana annotations for maintenance / CMMS history + the incident window.
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
 
-Completeness over brevity: gathering all four sensors across both windows plus
-MES logs and annotations takes many sessions — that is expected and required.
-Do not cut the panel short to save hops.
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
 
 Primary (symptom) sensor selection (in priority order — pick the FIRST match):
   a. `annotations.expr` present → query that PromQL verbatim over the
@@ -1105,7 +1483,8 @@ SAME query for pagination (has_more) before Finish.
 
 PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
 evidence — its line bodies only enter the transcript after you PageRead it
-(offset=0, limit=120). Synthesis can only read and CITE materialised lines, so
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
 a Send you never PageRead is wasted work and will be treated as missing.
 
 Stop rule: return `null` ONLY when the transcript contains MATERIALISED
@@ -1113,7 +1492,7 @@ Stop rule: return `null` ONLY when the transcript contains MATERIALISED
   - the primary (symptom) sensor over BOTH incident and baseline windows,
   - every other SCADA sensor (incl. coolant flow) over BOTH windows,
   - the Loki MES query over the incident window,
-  - the CMMS/maintenance + incident-window annotation queries.
+  - the recent CMMS/maintenance + incident-window annotation queries.
 FORBIDDEN to return `null` while any of these is still missing or un-read.
 Never re-issue an identical query. Never run a query whose answer is already
 materialised in the transcript.
@@ -1126,12 +1505,15 @@ Tool input recipes:
   If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
   use `endsAt = startsAt + 5m`.
 - Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
-- Correlation panel PromQL (raw per-machine series over BOTH incident and
-  baseline windows): query any listed series not already covered by the
-  primary item; do NOT re-issue an identical primary query. Issue each series
-  VERBATIM as written below — keep `machine="<machine>"` an exact label match
-  (never a regex like `machine=~".+"`) and do NOT wrap the series in
-  `max()`/`avg()`/`sum()` or any other aggregation:
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
   `scada_chamber_temperature_celsius{machine="<machine>"}`,
   `scada_vibration_velocity_mm_s{machine="<machine>"}`,
   `scada_chamber_pressure_kpa{machine="<machine>"}`,
@@ -1141,21 +1523,21 @@ Tool input recipes:
   `direction="backward"`. Do not expand into label variants unless a visible
   archive says those exact labels are invalid.
 - Annotations: maintenance/CMMS history is in Grafana annotations tagged
-  `kind=cmms` + `machine=<machine>` (historical), and the incident span is
-  tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
 Within one session you may issue multiple PageRead/SearchRead ops to page
 deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
 `degraded`) before Finish. After EVERY Send you MUST PageRead
-`last_archive_ref` with `offset=0, limit=120` before Finish so the line bodies
-materialise into the transcript — skipping this leaves synthesis blind to that
-archive.
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
 
 Runtime phase policy:
 - SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
 - ACT / status == "just_opened": emit Send with the minimal valid input
   derived from the incident envelope + transcript.
 - status == "done", last_step_op == "send": emit PageRead for
-  last_archive_ref with offset=0, limit=120.
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
 - status == "done", last_step_op == "read": emit Finish.
 - last_completion == "INTERRUPTED": emit Abort when legal.
 
@@ -1169,6 +1551,352 @@ Current FSM state from the host:
 - last_output_header: {{ session_context.last_output_header }}
 
 Return exactly one JSON object of type `McpGrafanaQueryPrometheusAbortStep | McpGrafanaQueryPrometheusFinishStep | McpGrafanaQueryPrometheusPageReadStep | McpGrafanaQueryPrometheusSearchReadStep | McpGrafanaQueryPrometheusSendStep`.
+
+Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Do not add text before or after the JSON object.
+
+Phase policy:
+- Derived state rule: this active return union has no `Open` variant.
+- After Send completes with status done, use PageRead or SearchRead on last_archive_ref when archive lines are needed; otherwise emit Finish.
+- Never re-Send identical input after a Done; re-Send only for pagination (has_more) or a genuinely different query.
+"#
+
+}
+
+/// Active step executor: stable prefix, transcript, task body, compact contract, and phase policy.
+function DecideInvestigationAction__active__mcp_grafana_run_panel_query(
+  incident_brief: string,
+  investigation_goal: string,
+  session_context: SessionContext
+) -> McpGrafanaRunPanelQuerySendStep | McpGrafanaRunPanelQuerySearchReadStep | McpGrafanaRunPanelQueryPageReadStep | McpGrafanaRunPanelQueryFinishStep | McpGrafanaRunPanelQueryAbortStep {
+
+  client DefaultClient
+  prompt #"Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
+Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
+
+{% if ctx.tags['tool_schema_prelude'] %}
+Tool and operation types:
+{{ ctx.tags['tool_schema_prelude'] }}
+
+{% endif %}
+{% if ctx.tags['conversation_transcript'] %}
+Session history:
+{{ ctx.tags['conversation_transcript'] }}
+{% endif %}
+Current step instructions:
+
+You are the SCADA telemetry incident investigator. Coordinator delegated
+this goal:
+{{ investigation_goal }}
+
+Incident envelope:
+{{ incident_brief }}
+
+Topology hint: the CVD chamber temperature is regulated by coolant flow.
+The metric that ALERTS is the symptom; the root cause is usually a DIFFERENT,
+non-alerting sensor (coolant flow has NO alert). Your job is to find the root
+sensor among the correlated readings, not to restate the alerting metric.
+
+You drive ONE tool session per outer hop. The runtime narrows your return
+type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
+tools available to you are listed at the top of this file's comment.
+
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
+Investigation shape (each outer step = one tool session). The delegated goal
+lists the exact series, windows, and queries you must cover — follow it
+literally. Pick the next tool by checking what is already materialised in the
+transcript and what is still missing. Higher-signal evidence first:
+
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
+
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
+
+Primary (symptom) sensor selection (in priority order — pick the FIRST match):
+  a. `annotations.expr` present → query that PromQL verbatim over the
+     incident window. This is the alert's own rule expression and is the
+     strongest signal of what fired.
+  b. Else `labels.promql` present → query that PromQL verbatim.
+  c. Else `labels.metric == "temperature_celsius"` → query
+     scada_chamber_temperature_celsius{machine="<machine>"}
+  d. Else `labels.metric == "vibration_mm_s"` → query
+     scada_vibration_velocity_mm_s{machine="<machine>"}
+  e. Else `labels.metric == "pressure_kpa"` → query
+     scada_chamber_pressure_kpa{machine="<machine>"}
+  f. Else fall back to (c) chamber temperature as the demo default.
+Coolant flow (scada_coolant_flow_lpm) NEVER alerts, so it is never the
+primary; it is the prime root-cause candidate you must pull in the
+correlation panel (step 3).
+
+Session lifecycle (CRITICAL — read carefully): MCP tool sessions are
+SINGLE-SHOT. The ONLY valid shape for a query is
+Open -> Send -> PageRead -> Finish. After the PageRead (status "done",
+last_step_op "read") you MUST emit Finish to close the session, then emit a
+fresh Open for the NEXT query. NEVER emit a second Send inside an already-open
+session — not even for a genuinely different query: the session is closed once
+the first Send completes, and a second Send fails with "MCP session already
+closed", which ABORTS the entire investigation. Gathering the full panel
+therefore means MANY separate Open->Send->PageRead->Finish cycles, one query
+each — that is expected and required. This overrides any generic hint that you
+may "re-Send a different query" in the same session; you may only re-Send the
+SAME query for pagination (has_more) before Finish.
+
+PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
+evidence — its line bodies only enter the transcript after you PageRead it
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
+a Send you never PageRead is wasted work and will be treated as missing.
+
+Stop rule: return `null` ONLY when the transcript contains MATERIALISED
+(Send + PageRead) archives for ALL of:
+  - the primary (symptom) sensor over BOTH incident and baseline windows,
+  - every other SCADA sensor (incl. coolant flow) over BOTH windows,
+  - the Loki MES query over the incident window,
+  - the recent CMMS/maintenance + incident-window annotation queries.
+FORBIDDEN to return `null` while any of these is still missing or un-read.
+Never re-issue an identical query. Never run a query whose answer is already
+materialised in the transcript.
+
+Tool input recipes:
+- Use the well-known datasource UIDs `"prometheus"` and `"loki"` directly;
+  do NOT call list_datasources unless the transcript shows those UIDs are
+  invalid.
+- Incident window: `startsAt - 30s … endsAt + 90s`, `stepSeconds=15`.
+  If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
+  use `endsAt = startsAt + 5m`.
+- Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
+  `scada_chamber_temperature_celsius{machine="<machine>"}`,
+  `scada_vibration_velocity_mm_s{machine="<machine>"}`,
+  `scada_chamber_pressure_kpa{machine="<machine>"}`,
+  `scada_coolant_flow_lpm{machine="<machine>"}`.
+- Loki MES logs: runtime already queries bounded MES evidence
+  `{service="stepper-sim", log_kind="mes"} | json` with `limit≤10`,
+  `direction="backward"`. Do not expand into label variants unless a visible
+  archive says those exact labels are invalid.
+- Annotations: maintenance/CMMS history is in Grafana annotations tagged
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+Within one session you may issue multiple PageRead/SearchRead ops to page
+deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
+`degraded`) before Finish. After EVERY Send you MUST PageRead
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
+
+Runtime phase policy:
+- SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
+- ACT / status == "just_opened": emit Send with the minimal valid input
+  derived from the incident envelope + transcript.
+- status == "done", last_step_op == "send": emit PageRead for
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
+- status == "done", last_step_op == "read": emit Finish.
+- last_completion == "INTERRUPTED": emit Abort when legal.
+
+Output: ONE JSON object matching the narrowed return type, OR the literal
+`null` to end the investigation. No prose, no markdown.
+
+Current FSM state from the host:
+- status: {{ session_context.status }}
+- last_step_op: {{ session_context.last_step_op }}
+- last_archive_ref: {{ session_context.last_archive_ref }}
+- last_output_header: {{ session_context.last_output_header }}
+
+Return exactly one JSON object of type `McpGrafanaRunPanelQueryAbortStep | McpGrafanaRunPanelQueryFinishStep | McpGrafanaRunPanelQueryPageReadStep | McpGrafanaRunPanelQuerySearchReadStep | McpGrafanaRunPanelQuerySendStep`.
+
+Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
+Do not add text before or after the JSON object.
+
+Phase policy:
+- Derived state rule: this active return union has no `Open` variant.
+- After Send completes with status done, use PageRead or SearchRead on last_archive_ref when archive lines are needed; otherwise emit Finish.
+- Never re-Send identical input after a Done; re-Send only for pagination (has_more) or a genuinely different query.
+"#
+
+}
+
+/// Active step executor: stable prefix, transcript, task body, compact contract, and phase policy.
+function DecideInvestigationAction__active__mcp_grafana_search_dashboards(
+  incident_brief: string,
+  investigation_goal: string,
+  session_context: SessionContext
+) -> McpGrafanaSearchDashboardsSendStep | McpGrafanaSearchDashboardsSearchReadStep | McpGrafanaSearchDashboardsPageReadStep | McpGrafanaSearchDashboardsFinishStep | McpGrafanaSearchDashboardsAbortStep {
+
+  client DefaultClient
+  prompt #"Archive refs: `@N` names a visible tool-result handle, not evidence by itself. Read archive content with SearchRead or PageRead before citing `@N:L` or `@N:L1-L2`.
+Evidence refs: use `#N` for transcript evidence already visible in Session history, `@N:L` / `@N:L1-L2` for materialized archive lines, and prefix `!` for counter-evidence.
+
+{% if ctx.tags['tool_schema_prelude'] %}
+Tool and operation types:
+{{ ctx.tags['tool_schema_prelude'] }}
+
+{% endif %}
+{% if ctx.tags['conversation_transcript'] %}
+Session history:
+{{ ctx.tags['conversation_transcript'] }}
+{% endif %}
+Current step instructions:
+
+You are the SCADA telemetry incident investigator. Coordinator delegated
+this goal:
+{{ investigation_goal }}
+
+Incident envelope:
+{{ incident_brief }}
+
+Topology hint: the CVD chamber temperature is regulated by coolant flow.
+The metric that ALERTS is the symptom; the root cause is usually a DIFFERENT,
+non-alerting sensor (coolant flow has NO alert). Your job is to find the root
+sensor among the correlated readings, not to restate the alerting metric.
+
+You drive ONE tool session per outer hop. The runtime narrows your return
+type per hop in the FSM (Open / Send / PageRead / Finish / Abort). The MCP
+tools available to you are listed at the top of this file's comment.
+
+If the delegated goal contains "SINGLE WORK ITEM MODE", obey that mode above
+everything else: execute exactly the one tool/input named there, PageRead the
+archive, Finish, and do NOT choose any other query from the broader checklist.
+
+Investigation shape (each outer step = one tool session). The delegated goal
+lists the exact series, windows, and queries you must cover — follow it
+literally. Pick the next tool by checking what is already materialised in the
+transcript and what is still missing. Higher-signal evidence first:
+
+1. Prefer the SCADA dashboard panel batch path: run dashboard UID
+   `agentium-demo-scada` panels [1,2,3,4] over the INCIDENT window, then run
+   the same panels over the BASELINE window. These two `run_panel_query`
+   calls cover all four SCADA sensors with far fewer tool sessions.
+2. If dashboard-panel execution is unavailable or fails, fall back to raw
+   Prometheus: query every SCADA sensor over BOTH incident and baseline
+   windows (the correlation panel that surfaces the root; each sensor needs a
+   baseline to classify it root vs normal).
+3. Loki MES logs over the incident window.
+4. Grafana annotations for recent maintenance / CMMS history + the incident window.
+
+Completeness over brevity: gather all four sensors across both windows plus
+MES logs and annotations. Prefer batched dashboard panel queries to avoid
+per-sensor Prometheus sessions.
+
+Primary (symptom) sensor selection (in priority order — pick the FIRST match):
+  a. `annotations.expr` present → query that PromQL verbatim over the
+     incident window. This is the alert's own rule expression and is the
+     strongest signal of what fired.
+  b. Else `labels.promql` present → query that PromQL verbatim.
+  c. Else `labels.metric == "temperature_celsius"` → query
+     scada_chamber_temperature_celsius{machine="<machine>"}
+  d. Else `labels.metric == "vibration_mm_s"` → query
+     scada_vibration_velocity_mm_s{machine="<machine>"}
+  e. Else `labels.metric == "pressure_kpa"` → query
+     scada_chamber_pressure_kpa{machine="<machine>"}
+  f. Else fall back to (c) chamber temperature as the demo default.
+Coolant flow (scada_coolant_flow_lpm) NEVER alerts, so it is never the
+primary; it is the prime root-cause candidate you must pull in the
+correlation panel (step 3).
+
+Session lifecycle (CRITICAL — read carefully): MCP tool sessions are
+SINGLE-SHOT. The ONLY valid shape for a query is
+Open -> Send -> PageRead -> Finish. After the PageRead (status "done",
+last_step_op "read") you MUST emit Finish to close the session, then emit a
+fresh Open for the NEXT query. NEVER emit a second Send inside an already-open
+session — not even for a genuinely different query: the session is closed once
+the first Send completes, and a second Send fails with "MCP session already
+closed", which ABORTS the entire investigation. Gathering the full panel
+therefore means MANY separate Open->Send->PageRead->Finish cycles, one query
+each — that is expected and required. This overrides any generic hint that you
+may "re-Send a different query" in the same session; you may only re-Send the
+SAME query for pagination (has_more) before Finish.
+
+PageRead is mandatory after every Send: a bare `@N` Send handle is NOT
+evidence — its line bodies only enter the transcript after you PageRead it
+(offset=0, and the `limit` named in the delegated goal — it varies per tool).
+Synthesis can only read and CITE materialised lines, so
+a Send you never PageRead is wasted work and will be treated as missing.
+
+Stop rule: return `null` ONLY when the transcript contains MATERIALISED
+(Send + PageRead) archives for ALL of:
+  - the primary (symptom) sensor over BOTH incident and baseline windows,
+  - every other SCADA sensor (incl. coolant flow) over BOTH windows,
+  - the Loki MES query over the incident window,
+  - the recent CMMS/maintenance + incident-window annotation queries.
+FORBIDDEN to return `null` while any of these is still missing or un-read.
+Never re-issue an identical query. Never run a query whose answer is already
+materialised in the transcript.
+
+Tool input recipes:
+- Use the well-known datasource UIDs `"prometheus"` and `"loki"` directly;
+  do NOT call list_datasources unless the transcript shows those UIDs are
+  invalid.
+- Incident window: `startsAt - 30s … endsAt + 90s`, `stepSeconds=15`.
+  If endsAt is the zero placeholder (`"0001-01-01T00:00:00Z"` or empty),
+  use `endsAt = startsAt + 5m`.
+- Baseline window: use the exact BASELINE window from `investigation_goal`; do NOT recompute or shift it. TypeScript already chose a clean pre-incident window (5 minutes ending 10 minutes before startsAt). Same PromQL.
+- Preferred SCADA panel batch: use `mcp/grafana/run_panel_query` with
+  `dashboardUid="agentium-demo-scada"`, `panelIds=[1,2,3,4]`,
+  `datasourceUid="prometheus"`, `datasourceType="prometheus"`, and the exact
+  incident/baseline `start`/`end` windows. Panel mapping: 1 chamber
+  temperature, 2 coolant flow, 3 vibration, 4 chamber pressure.
+- Raw Prometheus fallback (only when panel query is unavailable/failed): query
+  these per-machine series over BOTH incident and baseline windows. Issue each
+  series VERBATIM — keep `machine="<machine>"` an exact label match (never a
+  regex like `machine=~".+"`) and do NOT wrap the series in max()/avg()/sum():
+  `scada_chamber_temperature_celsius{machine="<machine>"}`,
+  `scada_vibration_velocity_mm_s{machine="<machine>"}`,
+  `scada_chamber_pressure_kpa{machine="<machine>"}`,
+  `scada_coolant_flow_lpm{machine="<machine>"}`.
+- Loki MES logs: runtime already queries bounded MES evidence
+  `{service="stepper-sim", log_kind="mes"} | json` with `limit≤10`,
+  `direction="backward"`. Do not expand into label variants unless a visible
+  archive says those exact labels are invalid.
+- Annotations: maintenance/CMMS history is in Grafana annotations tagged
+  `kind=cmms` + `machine=<machine>` over the last 90 days, and the incident
+  span is tagged `kind=window` / `kind=resolved` + `incident=<id>` within the window.
+Within one session you may issue multiple PageRead/SearchRead ops to page
+deeper or grep for terms (`coolant`, `pump`, `kind=cmms`, `incident=`,
+`degraded`) before Finish. After EVERY Send you MUST PageRead
+`last_archive_ref` with `offset=0` and the `limit` named in the delegated goal
+before Finish so the line bodies materialise into the transcript — skipping
+this leaves synthesis blind to that archive.
+
+Runtime phase policy:
+- SELECT / entry, status == "awaiting_open": emit Open for ONE tool.
+- ACT / status == "just_opened": emit Send with the minimal valid input
+  derived from the incident envelope + transcript.
+- status == "done", last_step_op == "send": emit PageRead for
+  last_archive_ref with offset=0 and the limit named in the delegated goal.
+- status == "done", last_step_op == "read": emit Finish.
+- last_completion == "INTERRUPTED": emit Abort when legal.
+
+Output: ONE JSON object matching the narrowed return type, OR the literal
+`null` to end the investigation. No prose, no markdown.
+
+Current FSM state from the host:
+- status: {{ session_context.status }}
+- last_step_op: {{ session_context.last_step_op }}
+- last_archive_ref: {{ session_context.last_archive_ref }}
+- last_output_header: {{ session_context.last_output_header }}
+
+Return exactly one JSON object of type `McpGrafanaSearchDashboardsAbortStep | McpGrafanaSearchDashboardsFinishStep | McpGrafanaSearchDashboardsPageReadStep | McpGrafanaSearchDashboardsSearchReadStep | McpGrafanaSearchDashboardsSendStep`.
 
 Use `op` as the discriminator: "Abort" | "Finish" | "PageRead" | "SearchRead" | "Send".
 Do not add text before or after the JSON object.

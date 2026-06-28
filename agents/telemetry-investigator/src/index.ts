@@ -131,56 +131,21 @@ function stringField(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-// SCADA sensor topology for the CVD chamber. The first three sensors carry
-// Grafana alert rules (the symptoms that page); `coolant_flow_lpm` is the
-// non-alerting sensor the investigator must discover as the candidate root.
-// `metric` matches the alert rule `labels.metric` so primary selection keys off
-// the firing alert; `selector` is the raw per-machine series used for the
-// correlation panel and delta comparison.
-type ScadaSensor = { metric: string; selector: string; alerting: boolean };
-
-const SCADA_SENSORS: ScadaSensor[] = [
-  { metric: "temperature_celsius", selector: "scada_chamber_temperature_celsius", alerting: true },
-  { metric: "vibration_mm_s", selector: "scada_vibration_velocity_mm_s", alerting: true },
-  { metric: "pressure_kpa", selector: "scada_chamber_pressure_kpa", alerting: true },
-  { metric: "coolant_flow_lpm", selector: "scada_coolant_flow_lpm", alerting: false },
-];
-
 const DEFAULT_MACHINE = "cvd-chamber-01";
 // Asset-history window for CMMS annotations. This is intentionally separate from
 // the incident window: service records are historical evidence, not live telemetry.
-const ASSET_HISTORY_LOOKBACK_DAYS = 365;
-// Headline scenario (coolant_degradation) pages on chamber temperature.
-const DEFAULT_PRIMARY_METRIC = "temperature_celsius";
+const ASSET_HISTORY_LOOKBACK_DAYS = 90;
+
+// PageRead limits per tool. Dashboard panel batches return all SCADA sensors for
+// one window in a single archive; Loki/annotations need enough depth to surface
+// relevant lines. This is the single source of truth — the BAML prompt defers to
+// the limit stated in each delegated goal.
+const PANEL_PAGE_READ_LIMIT = 120;
+const LOG_PAGE_READ_LIMIT = 120;
 
 function incidentMachine(incident: Incident): string {
   const labels = incident.labels ?? {};
   return stringField(labels.machine) ?? DEFAULT_MACHINE;
-}
-
-function sensorSelectorForMachine(sensor: ScadaSensor, machine: string): string {
-  return `${sensor.selector}{machine="${machine}"}`;
-}
-
-// Pick the primary (alerting) sensor from the firing alert. Only the three
-// alerting sensors can be primary — coolant flow never alerts, so it is only
-// ever surfaced through the correlation panel.
-function primarySensor(incident: Incident): ScadaSensor {
-  const labels = incident.labels ?? {};
-  const metric = stringField(labels.metric);
-  const matched = SCADA_SENSORS.find((sensor) => sensor.metric === metric && sensor.alerting);
-  if (matched) return matched;
-  return SCADA_SENSORS.find((sensor) => sensor.metric === DEFAULT_PRIMARY_METRIC)!;
-}
-
-function primaryPromql(incident: Incident): string {
-  const annotations = incident.annotations ?? {};
-  const labels = incident.labels ?? {};
-  const annotatedExpr = stringField(annotations.expr);
-  if (annotatedExpr) return annotatedExpr;
-  const labeledPromql = stringField(labels.promql);
-  if (labeledPromql) return labeledPromql;
-  return sensorSelectorForMachine(primarySensor(incident), incidentMachine(incident));
 }
 
 // Build the delegated investigation goal: a precise, deterministic checklist the
@@ -188,42 +153,118 @@ function primaryPromql(incident: Incident): string {
 // sensor selectors and time windows here (removing window-math ambiguity from the
 // LLM); the planner decides the tool ops and — crucially — must PageRead each Send
 // so the archives materialise for synthesis to read and cite.
-function buildInvestigationGoal(incident: Incident, coordinatorGoal?: string): string {
+type GatherWorkItem = {
+  id: string;
+  toolName: "mcp/grafana/run_panel_query" | "mcp/grafana/query_prometheus" | "mcp/grafana/query_loki_logs" | "mcp/grafana/get_annotations";
+  signature: string;
+  pageReadLimit: number;
+  goal: string;
+};
+
+function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): GatherWorkItem[] {
   const machine = incidentMachine(incident);
   const inc = incidentWindow(incident);
   const base = baselineWindow(incident);
-  const primary = primarySensor(incident);
-  const primaryExpr = primaryPromql(incident);
-  const correlationSelectors = SCADA_SENSORS.filter((sensor) => sensor.metric !== primary.metric).map((sensor) =>
-    sensorSelectorForMachine(sensor, machine),
-  );
   const machineTag = `machine=${machine}`;
   const ann = annotationWindows(incident);
   const mesLogql = `{service="${MES_SERVICE}", log_kind="mes"} | json`;
+  const common = [
+    `Incident: ${incident.alertName ?? "GrafanaAlert"} on ${machine}.`,
+    `INCIDENT window: ${inc.startRfc3339} … ${inc.endRfc3339}`,
+    `BASELINE window: ${base.startRfc3339} … ${base.endRfc3339}`,
+    coordinatorGoal && coordinatorGoal.trim().length > 0 ? `Coordinator context: ${coordinatorGoal.trim()}` : undefined,
+  ].filter((line): line is string => typeof line === "string");
 
-  const lines: string[] = [
-    `Diagnose alert(s) [${incident.alertName ?? "GrafanaAlert"}] on machine ${machine}.`,
-    "Gather a COMPLETE, CITABLE evidence pack before finishing. Use these exact windows:",
-    `- INCIDENT window: ${inc.startRfc3339} … ${inc.endRfc3339}`,
-    `- BASELINE window: ${base.startRfc3339} … ${base.endRfc3339}`,
-    "",
-    "Required tool work (do not skip any item):",
-    `1. query_prometheus the primary (symptom) series \`${primaryExpr}\` over BOTH the incident and baseline windows (stepSeconds=15, queryType=range).`,
-    `2. query_prometheus EACH NON-PRIMARY SCADA sensor over BOTH windows (the remaining correlation panel that separates root from symptom). Do not re-issue the primary query from item 1. Coolant flow has NO alert but is the prime root candidate. Series:`,
-    ...correlationSelectors.map((selector) => `   - \`${selector}\``),
-    `3. query_loki_logs MES logs \`${mesLogql}\` over the incident window (limit 10, direction=backward).`,
-    `4. get_annotations for maintenance/CMMS asset history (tags kind=cmms + ${machineTag}, from=${ann.cmmsFromMs}, to=${ann.cmmsToMs}, limit=20) AND incident-window annotations (tags agentium-demo + ${machineTag}, from=${ann.incidentFromMs}, to=${ann.incidentToMs}, limit=20) — the latter carry the incident=<id> tag to echo.`,
-    "",
-    "Session discipline (CRITICAL): MCP tool sessions are SINGLE-SHOT. Run each query as its OWN session — Open → Send → PageRead (offset=0, limit=120) → Finish — then Open a NEW session for the next query. NEVER emit a second Send inside an already-open session, even for a different query: the session is closed after the first Send and a second Send fails with 'MCP session already closed', which aborts the whole investigation. The evidence pack above is many separate single-query sessions; run them one query at a time.",
-    "Evidence discipline: PageRead is mandatory after EVERY Send — an un-read @N handle is NOT evidence and cannot be cited. Issue each query EXACTLY as written above (identical selector and matchers); do NOT wrap a series in max()/avg()/sum() or replace machine=\"<machine>\" with a regex. Do NOT return null (ending the investigation) until every sensor (incident+baseline), the MES Loki query, and the CMMS + incident-window annotations have materialised (Send+PageRead) archives.",
-    "Goal: identify the ROOT sensor (off-band, non-alerting) versus the SYMPTOM that paged.",
-  ];
+  const panelGoal = (id: string, startTime: string, endTime: string, windowName: string): GatherWorkItem => {
+    const opaquePayload = {
+      dashboardUid: "agentium-demo-scada",
+      panelIds: [1, 2, 3, 4],
+      datasourceUid: "prometheus",
+      datasourceType: "prometheus",
+      start: startTime,
+      end: endTime,
+    };
+    return {
+      id,
+      toolName: "mcp/grafana/run_panel_query",
+      signature: `run_panel_query|agentium-demo-scada|1,2,3,4|${startTime}|${endTime}`,
+      pageReadLimit: PANEL_PAGE_READ_LIMIT,
+      goal: [
+        ...common,
+        "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus directly. Do not choose Loki or annotations.",
+        `Open mcp/grafana/run_panel_query, Send this exact OpaqueJson input, PageRead last_archive_ref with offset=0 limit=${PANEL_PAGE_READ_LIMIT}, then Finish:`,
+        `- opaque_json: ${JSON.stringify(opaquePayload)}`,
+        "This single dashboard-panel query covers all four SCADA sensor panels:",
+        "- panel 1: chamber temperature",
+        "- panel 2: coolant flow",
+        "- panel 3: vibration",
+        "- panel 4: chamber pressure",
+        `Purpose: ${windowName} SCADA panel evidence for ${id}.`,
+      ].join("\n"),
+    };
+  };
 
-  if (coordinatorGoal && coordinatorGoal.trim().length > 0) {
-    lines.push("", `Coordinator context: ${coordinatorGoal.trim()}`);
-  }
+  const items: GatherWorkItem[] = [];
+  items.push(panelGoal("scada:panel:incident", inc.startRfc3339, inc.endRfc3339, "incident-window"));
+  items.push(panelGoal("scada:panel:baseline", base.startRfc3339, base.endRfc3339, "baseline-window"));
 
-  return lines.join("\n");
+  items.push({
+    id: "mes:loki:incident",
+    toolName: "mcp/grafana/query_loki_logs",
+    signature: `loki|${mesLogql}|${inc.startRfc3339}|${inc.endRfc3339}|10|backward`,
+    pageReadLimit: LOG_PAGE_READ_LIMIT,
+    goal: [
+      ...common,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus. Do not choose annotations.",
+      `Open mcp/grafana/query_loki_logs, Send this exact input, PageRead last_archive_ref with offset=0 limit=${LOG_PAGE_READ_LIMIT}, then Finish:`,
+      `- datasourceUid: loki`,
+      `- logql: ${mesLogql}`,
+      `- queryType: range`,
+      `- startRfc3339: ${inc.startRfc3339}`,
+      `- endRfc3339: ${inc.endRfc3339}`,
+      `- limit: 10`,
+      `- direction: backward`,
+      "Purpose: incident-window MES log evidence.",
+    ].join("\n"),
+  });
+
+  items.push({
+    id: "annotations:cmms",
+    toolName: "mcp/grafana/get_annotations",
+    signature: `annotations|kind=cmms,${machineTag}|${ann.cmmsFromMs}|${ann.cmmsToMs}|20`,
+    pageReadLimit: LOG_PAGE_READ_LIMIT,
+    goal: [
+      ...common,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus. Do not choose Loki.",
+      `Open mcp/grafana/get_annotations, Send this exact input, PageRead last_archive_ref with offset=0 limit=${LOG_PAGE_READ_LIMIT}, then Finish:`,
+      `- tags: kind=cmms, ${machineTag}`,
+      `- from: ${ann.cmmsFromMs}`,
+      `- to: ${ann.cmmsToMs}`,
+      `- limit: 20`,
+      `- matchAny: false`,
+      "Purpose: maintenance/CMMS asset history.",
+    ].join("\n"),
+  });
+
+  items.push({
+    id: "annotations:incident-window",
+    toolName: "mcp/grafana/get_annotations",
+    signature: `annotations|agentium-demo,${machineTag}|${ann.incidentFromMs}|${ann.incidentToMs}|20`,
+    pageReadLimit: LOG_PAGE_READ_LIMIT,
+    goal: [
+      ...common,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus. Do not choose Loki.",
+      `Open mcp/grafana/get_annotations, Send this exact input, PageRead last_archive_ref with offset=0 limit=${LOG_PAGE_READ_LIMIT}, then Finish:`,
+      `- tags: agentium-demo, ${machineTag}`,
+      `- from: ${ann.incidentFromMs}`,
+      `- to: ${ann.incidentToMs}`,
+      `- limit: 20`,
+      `- matchAny: false`,
+      "Purpose: incident/window annotation evidence, including incident=<id> tag if present.",
+    ].join("\n"),
+  });
+
+  return items;
 }
 
 function truncateLine(line: string): string {
@@ -242,6 +283,147 @@ function truncateBeforeCitation(text: string): string {
 // ensure the machine id is always grounded in the incident envelope rather than
 // hallucinated, and surface any gather shortfall as a leading caveat so a partial
 // report is never mistaken for a complete one.
+type RuntimeHop = {
+  status?: unknown;
+  tool_name?: unknown;
+  output?: unknown;
+  archive_ref?: unknown;
+  result?: unknown;
+  step?: unknown;
+  op?: unknown;
+  input?: unknown;
+};
+
+function asHop(step: unknown): RuntimeHop | undefined {
+  return step && typeof step === "object" ? (step as RuntimeHop) : undefined;
+}
+
+function outputString(step: unknown): string | undefined {
+  const output = asHop(step)?.output;
+  return typeof output === "string" ? output : undefined;
+}
+
+function outputHeader(step: unknown): string | undefined {
+  return outputString(step)?.split("\n", 1)[0];
+}
+
+function archiveRefFromStep(step: unknown): string | undefined {
+  const ref = asHop(step)?.archive_ref;
+  return typeof ref === "string" && ref.length > 0 ? ref : undefined;
+}
+
+function stepOp(step: unknown): string | undefined {
+  const hop = asHop(step);
+  if (!hop) return undefined;
+  const maybeStep = hop.step;
+  const opSource = maybeStep && typeof maybeStep === "object" ? (maybeStep as RuntimeHop) : hop;
+  const op = opSource.op;
+  if (typeof op === "string") return op;
+
+  if (hop.status === "open" && typeof hop.tool_name === "string") return "Open";
+  if (hop.status === "finished") return "Finish";
+  if (hop.status === "aborted") return "Abort";
+  if (hop.status === "done" && typeof hop.output === "string") {
+    return hop.output.includes("cat -n @") ? "PageRead" : "Send";
+  }
+  return typeof hop.status === "string" ? hop.status : undefined;
+}
+
+function sendToolName(step: unknown): string | undefined {
+  const hop = asHop(step);
+  if (!hop) return undefined;
+  const maybeStep = hop.step;
+  const opSource = maybeStep && typeof maybeStep === "object" ? (maybeStep as RuntimeHop) : hop;
+  const toolName = opSource.tool_name;
+  return typeof toolName === "string" ? toolName : undefined;
+}
+
+function envelopeToolName(steps: unknown[]): string | undefined {
+  return steps.map(sendToolName).find((tool): tool is string => typeof tool === "string");
+}
+
+function resultText(step: unknown): string | undefined {
+  const content = (asHop(step)?.result as { content?: unknown } | null | undefined)?.content;
+  if (!Array.isArray(content)) return undefined;
+  return content
+    .map((part) => (part && typeof part === "object" ? (part as { text?: unknown }).text : undefined))
+    .find((text): text is string => typeof text === "string" && text.length > 0);
+}
+
+function firstSendHeader(steps: unknown[]): string | undefined {
+  return steps.map(outputHeader).find((header): header is string => typeof header === "string" && header.includes(":Send("));
+}
+
+function headerArg(header: string | undefined, key: string): string | undefined {
+  if (!header) return undefined;
+  const match = header.match(new RegExp(`${key}=\\"([^\\"]+)\\"`));
+  return match?.[1];
+}
+
+function expectedPrometheusSignals(item: GatherWorkItem): { metric: string; machine: string; endTime: string } | undefined {
+  if (item.toolName !== "mcp/grafana/query_prometheus") return undefined;
+  const [, expr, , endTime] = item.signature.split("|");
+  const metric = expr?.match(/^([^{}]+)/)?.[1];
+  const machine = expr?.match(/machine="([^"]+)"/)?.[1];
+  return metric && machine && endTime ? { metric, machine, endTime } : undefined;
+}
+
+function prometheusSoftCheck(steps: unknown[], item: GatherWorkItem): boolean | undefined {
+  const expected = expectedPrometheusSignals(item);
+  if (!expected) return undefined;
+  const header = firstSendHeader(steps);
+  const body = steps.map(resultText).find((text): text is string => typeof text === "string");
+  if (!header || !body) return undefined;
+  return headerArg(header, "endTime") === expected.endTime
+    && body.includes(`"__name__":"${expected.metric}"`)
+    && body.includes(`"machine":"${expected.machine}"`);
+}
+
+function normalizedSendHeader(steps: unknown[]): string | undefined {
+  const header = firstSendHeader(steps);
+  return header?.replace(/^@\d+\s*·\s*/, "");
+}
+
+// Best-effort identity only. Runtime headers truncate query args and omit some
+// inputs, so never use this for strict coverage matching.
+function reconstructSignature(steps: unknown[]): string | undefined {
+  return normalizedSendHeader(steps);
+}
+
+function envelopeStepSummary(steps: unknown[]): string {
+  const ops = steps.map(stepOp).filter((op): op is string => typeof op === "string");
+  return ops.length > 0 ? ops.join("→") : "n/a";
+}
+
+function envelopeArchiveRef(envelope: { steps?: unknown[] }): string | undefined {
+  const steps = Array.isArray(envelope.steps) ? envelope.steps : [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const ref = archiveRefFromStep(steps[i]);
+    if (ref) return ref;
+  }
+  return undefined;
+}
+
+function envelopeHasPageRead(steps: unknown[], archiveRef?: string): boolean {
+  return steps.some((step) => {
+    const output = outputString(step);
+    if (!output) return false;
+    return archiveRef ? output.includes(`cat -n ${archiveRef}`) || output.includes("cat -n @") : output.includes("cat -n @");
+  });
+}
+
+function envelopeLooksLikeExpectedWork(steps: unknown[], item: GatherWorkItem): boolean {
+  const openedTool = envelopeToolName(steps);
+  const archiveRef = envelopeArchiveRef({ steps });
+  const hasRead = envelopeHasPageRead(steps, archiveRef);
+  if (openedTool !== item.toolName) return false;
+  if (!archiveRef || !hasRead) return false;
+
+  const softPromCheck = prometheusSoftCheck(steps, item);
+  if (softPromCheck === false) console.warn(`gather ${item.id}: Prometheus soft-check mismatch header=${firstSendHeader(steps) ?? "n/a"}`);
+  return true;
+}
+
 function normalizeReport(
   report: TelemetryInvestigatorReport,
   incident: Incident,
@@ -275,91 +457,172 @@ __chat_register({
       return { error: "invalid incident envelope: startsAt must be a non-zero RFC3339 timestamp" };
     }
     const brief = incidentBrief(incident);
-    const goal = buildInvestigationGoal(incident, req.goal);
+    const workItems = buildGatherWorkItems(incident, req.goal);
+    const startedAtMs = Date.now();
+    const SAFE_GATHER_BUDGET_MS = 460_000;
+    const MIN_SYNTHESIS_MARGIN_MS = 120_000;
+    // Mirrors maintenance-coordinator A2A_DEADLINE_MS (600s); startedAtMs is slightly later than coordinator session open, so keep a wide synthesis margin.
+    const COORDINATOR_A2A_DEADLINE_MS = 600_000;
+    const budgetRemainingMs = (): number => SAFE_GATHER_BUDGET_MS - (Date.now() - startedAtMs);
+    const coordinatorRemainingMs = (): number => COORDINATOR_A2A_DEADLINE_MS - (Date.now() - startedAtMs);
 
     ctx.emit.message(`Investigating ${incident.alertName ?? "alert"} on ${incidentMachine(incident)}`);
-    ctx.emit.message("Driving tool sessions: SCADA panel (incident + baseline) + MES logs + CMMS annotations");
+    ctx.emit.message(`Driving deterministic evidence worklist: ${workItems.length} single-session tool call(s)`);
 
-    // Drive the ReAct gather loop through the generated step-executor. Each tool
-    // Send becomes an @N archive in the transcript; the planner's PageRead ops
-    // materialise the line bodies so AnalyzeTelemetryEvidence can read and cite
-    // them.
-    //
-    // CRITICAL: one runGeneratedStepExecutor call drives exactly ONE tool session
-    // (entry -> Open -> Send -> PageRead -> Finish, reported as a single
-    // `selected_tool`). It does NOT loop sessions internally — after the session
-    // Finishes it returns control here. The required evidence pack is ~11 separate
-    // single-query sessions (4 sensors x 2 windows + Loki MES + 2 annotation
-    // queries), so we must re-enter the executor once per session, accumulating
-    // @N archives in the shared context transcript, until the planner selects no
-    // further tool (returns null/string => `selected_tool: null`). max_steps now
-    // bounds ONE session's inner FSM hops (Open/Send/PageRead/Finish plus headroom
-    // for SearchRead / pagination / correction), not the whole gather.
-    const MAX_SESSIONS = 18; // ~11 required + headroom for retries/corrections
-    const PER_SESSION_MAX_STEPS = 12;
-    let gatherNote: string | undefined;
-    let sessionsRun = 0;
-    let plannerSignalledDone = false;
-    for (let session = 0; session < MAX_SESSIONS; session += 1) {
-      let envelope;
-      try {
-        envelope = await runGeneratedStepExecutor(
-          "DecideInvestigationAction",
-          { incident_brief: brief, investigation_goal: goal },
-          { max_steps: PER_SESSION_MAX_STEPS },
-        );
-      } catch (error) {
-        return { error: `evidence gather crashed: ${error instanceof Error ? error.message : String(error)}` };
-      }
+    // Drive the generated step-executor once per deterministic work item. The LLM
+    // no longer chooses "what next"; TypeScript owns coverage and asks the
+    // executor to materialise exactly one archive (Open -> Send -> PageRead ->
+    // Finish). This keeps @N transcript archives while preventing the planner
+    // from re-querying the same evidence until the coordinator times out.
+    const PER_ITEM_MAX_STEPS = 8;
+    // No blanket retry: runtime envelope parsing is now aligned with real hop
+    // results, so false coverage misses must not double gather runtime into the
+    // coordinator's 600s A2A deadline.
+    const MAX_ATTEMPTS_PER_ITEM = 1;
+    const completed = new Map<string, string>();
+    const seenSignatures = new Set<string>();
+    // Archive refs are unique materializations. Header-based dedup is unsafe for
+    // opaque dashboard-panel payloads because the compact header may truncate the
+    // start/end window before it differs.
+    const materializedArchives = new Set<string>();
+    const shortfalls: string[] = [];
+    let stopGather = false;
 
-      // A single failed/aborted session (e.g. "MCP session already closed") must
-      // NOT sink the whole investigation: any archives that already materialised
-      // remain in the transcript, so we always fall through to synthesis, which
-      // down-ranks / "n/a"s any claim it cannot cite. We record the first
-      // shortfall as a caveat so a partial report is never mistaken for complete.
-      if (envelope.outcome === "fatal") {
-        gatherNote ??= `evidence gather aborted: ${envelope.message}`;
+    for (const item of workItems) {
+      if (budgetRemainingMs() <= 0) {
+        shortfalls.push(`${item.id}: stopped before executor call; gather budget exhausted after ${Date.now() - startedAtMs}ms`);
+        stopGather = true;
         break;
       }
-      if (envelope.outcome === "agent_correctable") {
-        // One bad step shouldn't end the gather; re-enter for a fresh selection.
-        // The growing transcript steers the planner off the mistake, and
-        // MAX_SESSIONS bounds any pathological repeat.
-        gatherNote ??= `evidence gather flagged incomplete: ${envelope.recovery.mistake}`;
+      if (seenSignatures.has(item.signature)) {
+        shortfalls.push(`${item.id}: duplicate planned signature ${item.signature}`);
         continue;
       }
+      seenSignatures.add(item.signature);
 
-      // outcome === "completed". Decide continue-vs-stop by whether this call
-      // actually drove a tool session. NOTE: `selected_tool` is null once a
-      // session Finishes (the tool is closed), so it canNOT distinguish "ran a
-      // session" from "planner is done" — keying off it stops the loop after the
-      // very first query. Instead inspect `last`, the planner's final return
-      // value for this call: a finished session ends on a step object (e.g.
-      // { op: "Finish" }); a planner that is genuinely done returns null/string
-      // at entry (no Open), so `last` is null/string.
-      const ranSession = typeof envelope.last === "object" && envelope.last !== null;
-      if (!ranSession) {
-        plannerSignalledDone = true;
+      let succeeded = false;
+      let fatal = false;
+      let lastShortfall: string | undefined;
+
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS_PER_ITEM && !succeeded; attempt += 1) {
+        if (budgetRemainingMs() <= 0) {
+          lastShortfall = `${item.id}: stopped before executor call; gather budget exhausted after ${Date.now() - startedAtMs}ms`;
+          stopGather = true;
+          break;
+        }
+        const goal = item.goal;
+
+        let envelope;
+        try {
+          envelope = await runGeneratedStepExecutor(
+            "DecideInvestigationAction",
+            { incident_brief: brief, investigation_goal: goal },
+            { max_steps: PER_ITEM_MAX_STEPS },
+          );
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          lastShortfall = `${item.id}: executor stopped: ${reason}`;
+          if (reason.includes("No invocation context") || reason.includes("no active session for routing")) {
+            stopGather = true;
+          }
+          fatal = true;
+          break;
+        }
+
+        if (envelope.outcome === "fatal") {
+          lastShortfall = `${item.id}: fatal: ${envelope.message}`;
+          fatal = true;
+          break;
+        }
+        if (envelope.outcome === "agent_correctable") {
+          lastShortfall = `${item.id}: correctable: ${truncateLine(envelope.recovery.mistake)}`;
+          ctx.emit.message(`gather ${item.id} attempt=${attempt}/${MAX_ATTEMPTS_PER_ITEM}: outcome=agent_correctable coverage=${completed.size}/${workItems.length}`);
+          continue;
+        }
+
+        const steps = envelope.steps as unknown[];
+        const archiveRef = envelopeArchiveRef(envelope);
+        const stepSummary = envelopeStepSummary(steps);
+        const actualTool = envelopeToolName(steps) ?? "n/a";
+        const hasRead = envelopeHasPageRead(steps, archiveRef);
+        const expected = envelopeLooksLikeExpectedWork(steps, item);
+        const actualSig = reconstructSignature(steps) ?? "n/a";
+        const duplicate = archiveRef !== undefined && materializedArchives.has(archiveRef);
+        const headers = steps.map(outputHeader).filter((header): header is string => typeof header === "string");
+        console.log(`gather ${item.id} audit headers=${JSON.stringify(headers)} expected_sig=${item.signature} actual_sig=${actualSig}`);
+        ctx.emit.message(
+          `gather ${item.id} attempt=${attempt}/${MAX_ATTEMPTS_PER_ITEM}: tool=${actualTool} steps=${steps.length} ops=${stepSummary} archive=${archiveRef ?? "n/a"} read=${hasRead ? "y" : "n"} expected=${expected ? "y" : "n"} dup=${duplicate ? "y" : "n"} coverage=${completed.size}/${workItems.length}`,
+        );
+
+        if (!archiveRef) {
+          lastShortfall = `${item.id}: no archive ref materialised`;
+          continue;
+        }
+        if (!hasRead) {
+          lastShortfall = `${item.id}: archive ${archiveRef} was not PageRead/SearchRead`;
+          continue;
+        }
+        if (!expected) {
+          lastShortfall = `${item.id}: executor ran unexpected tool/input; archive=${archiveRef}; tool=${actualTool}; ops=${stepSummary}`;
+          continue;
+        }
+        if (duplicate) {
+          lastShortfall = `${item.id}: duplicate materialised signature ${actualSig}`;
+          continue;
+        }
+
+        completed.set(item.id, archiveRef);
+        materializedArchives.add(archiveRef);
+        succeeded = true;
+      }
+
+      if (!succeeded && lastShortfall) {
+        shortfalls.push(lastShortfall);
+      }
+      if (fatal || stopGather) {
         break;
       }
-      sessionsRun += 1;
     }
 
-    if (!plannerSignalledDone && !gatherNote) {
-      gatherNote = `evidence gather hit the ${MAX_SESSIONS}-session budget before the planner signalled completion`;
+    const missing = workItems.filter((item) => !completed.has(item.id)).map((item) => item.id);
+    if (missing.length > 0 || shortfalls.length > 0) {
+      return {
+        error: [
+          `evidence coverage guard failed: completed ${completed.size}/${workItems.length} work item(s)`,
+          missing.length > 0 ? `missing: ${missing.join(", ")}` : undefined,
+          shortfalls.length > 0 ? `shortfalls: ${shortfalls.join("; ")}` : undefined,
+        ]
+          .filter((line): line is string => typeof line === "string")
+          .join(" | "),
+      };
     }
-    if (gatherNote) {
-      ctx.emit.message(`${gatherNote} — synthesising from partial evidence`);
-    }
-    ctx.emit.message(`Gathered ${sessionsRun} tool session(s)`);
 
+    if (coordinatorRemainingMs() < MIN_SYNTHESIS_MARGIN_MS) {
+      const deadlineReport: TelemetryInvestigatorReport = {
+        machine: incidentMachine(incident),
+        alert_name: incident.alertName ?? "GrafanaAlert",
+        status: incident.status ?? "unknown",
+        incident_id: incident.fingerprint ?? incident.contextId ?? "n/a",
+        metrics: [],
+        mes_samples: [],
+        maintenance_history: [],
+        likely_cause: "n/a",
+        confidence: "low",
+        predictive_signal: "n/a",
+        open_questions: ["Synthesis skipped to return before coordinator deadline."],
+        caveats: [`Gathered ${completed.size}/${workItems.length} archives but skipped synthesis with ${coordinatorRemainingMs()}ms coordinator budget remaining.`],
+      };
+      return { message: JSON.stringify(deadlineReport) };
+    }
+
+    ctx.emit.message(`Gathered ${completed.size} materialised archive(s): ${Array.from(completed.entries()).map(([id, ref]) => `${id}=${ref}`).join(", ")}`);
     ctx.emit.message("Synthesising evidence from materialised tool archives");
     let report: TelemetryInvestigatorReport;
     try {
-      report = normalizeReport(await AnalyzeTelemetryEvidence({ incident_json: brief }), incident, gatherNote);
+      report = normalizeReport(await AnalyzeTelemetryEvidence({ incident_json: brief }), incident);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      return { error: gatherNote ? `synthesis failed after ${gatherNote}: ${reason}` : `synthesis failed: ${reason}` };
+      return { error: `synthesis failed: ${reason}` };
     }
     return { message: JSON.stringify(report) };
   },
