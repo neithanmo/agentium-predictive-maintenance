@@ -8,7 +8,7 @@ default_registry := env_var_or_default("MAINTENANCE_DEMO_REGISTRY", "ghcr.io/sem
 default_tag := env_var_or_default("MAINTENANCE_DEMO_TAG", "latest")
 default_runner_image := env_var_or_default("MAINTENANCE_DEMO_RUNNER_IMAGE", "agentium-runner:demo")
 runner_build_mode := env_var_or_default("RUNNER_BUILD_MODE", "release")
-agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.1.1")
+agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.1.2")
 agentium_os_repo := env_var_or_default("AGENTIUM_OS_REPO", "https://github.com/semiotic-agentium/agentium-os.git")
 agentium_os_ref := env_var_or_default("AGENTIUM_OS_REF", "main")
 mcp_grafana_version := env_var_or_default("MCP_GRAFANA_VERSION", "v0.14.0")
@@ -165,9 +165,27 @@ up *args='':
 nuke kind='k3d' namespace=default_namespace:
     cd "{{demo_dir}}" && NAMESPACE='{{namespace}}' LOAD_KIND='{{kind}}' bash scripts/nuke.sh
 
-# Deploy all demo agents to already-running runner. Uses downloaded cargo-agent-platform if on PATH.
-deploy-agents:
-    cd "{{demo_dir}}" && scripts/deploy-agents.sh
+# Deploy all demo agents to already-running runner by regenerating then pushing each agent.
+deploy-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=local_runner_url:
+    just --justfile "{{justfile()}}" push-agents '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
+
+# Regen then push all demo agents, one agent at a time. Uses the deployed runner-compatible CLI image.
+push-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=local_runner_url:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    agents=(
+      "agents/maintenance-coordinator"
+      "agents/telemetry-investigator"
+      "agents/slack-notify"
+    )
+    for agent in "${agents[@]}"; do
+      echo "[push-agents] regen $agent"
+      just --justfile "{{justfile()}}" regen "$agent" '{{runner_image}}' '{{runner_url}}'
+    done
+    for agent in "${agents[@]}"; do
+      echo "[push-agents] push $agent"
+      just --justfile "{{justfile()}}" push "$agent" '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
+    done
 
 # Deploy coordinator only to already-running runner. Useful for fast iteration; full incident flow still needs investigator + slack-notify deployed.
 deploy-coordinator runner_url='http://127.0.0.1:18080':
