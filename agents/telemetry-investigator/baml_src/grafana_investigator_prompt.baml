@@ -227,13 +227,15 @@ function DecideInvestigationAction(
 /// emits a structured TelemetryInvestigatorReport. No tool calls here.
 function AnalyzeTelemetryEvidence(
   incident_json: string,
+  deterministic_evidence_json: string,
 ) -> TelemetryInvestigatorReport {
   client SynthesisClient
   prompt #"
-    You are the SCADA telemetry investigator's synthesis step. Tool sessions for
-    this investigation are already complete; their outputs are archived in the
-    transcript below as @N entries. Do NOT propose further tool calls — extract
-    findings from the visible archives only.
+    You are the SCADA telemetry investigator's synthesis step. Evidence gathering
+    is already complete. SCADA panel evidence may be supplied in
+    `deterministic_evidence_json` from TypeScript-owned host tool calls; MES and
+    annotation outputs may also be archived in the transcript below as @N entries.
+    Do NOT propose further tool calls — extract findings from supplied evidence only.
 
     Topology hint (decisive for this demo): chamber temperature is regulated by
     coolant flow. The sensor that ALERTS is the SYMPTOM; the ROOT cause is a
@@ -241,26 +243,31 @@ function AnalyzeTelemetryEvidence(
 
     EVIDENCE-FIRST — read this before anything else:
     Every value you emit (metric numbers, MES lines, maintenance records, the root
-    cause) MUST be copied from a MATERIALISED archive line visible in the transcript
-    (a `@N` Send that was PageRead/SearchRead so its line bodies show). Append the
-    citing handle `@N:L` (or `@N:L1-L2`) to the relevant text field so each claim is
-    traceable. If no materialised archive line supports a value, emit "n/a" — NEVER
-    infer, recall, or copy a value from this prompt's examples or schema
-    descriptions. A confident number with no citing archive line is a hard failure.
+    cause) MUST be copied from supplied evidence: either deterministic SCADA panel
+    summaries in `deterministic_evidence_json`, or a MATERIALISED archive line
+    visible in the transcript (a `@N` Send that was PageRead/SearchRead so its line
+    bodies show). Append a citation to the relevant text field: use
+    `[deterministic:scada:panel:incident]` and/or
+    `[deterministic:scada:panel:baseline]` for SCADA evidence, or `@N:L` /
+    `@N:L1-L2` for transcript archives. If no supplied evidence supports a value,
+    emit "n/a" — NEVER infer, recall, or copy a value from this prompt's examples
+    or schema descriptions. A confident number with no citation is a hard failure.
 
     Required behaviour:
     1. Emit ONE `metrics` row per SCADA sensor that has archive evidence:
        temperature_celsius, vibration_mm_s, pressure_kpa, coolant_flow_lpm.
-       Preferred gather uses two `mcp/grafana/run_panel_query` archives: one
-       incident-window panel batch and one baseline-window panel batch. Those
-       archives are keyed by dashboard panel IDs: 1 chamber temperature, 2 coolant
-       flow, 3 vibration, 4 chamber pressure. Fallback gather may instead contain
-       individual `mcp/grafana/query_prometheus` archives per sensor/window. For
-       each sensor, read a peak/representative value from the incident-window
-       archive and a baseline value from the baseline-window archive. Do not
-       collapse incident and baseline into one value. Attach units (°C, mm/s, kPa,
-       L/min) and append the citing `@N:L` to `delta_summary`. Set `trend` (rising
-       | plateau | recovering | flat) from the within-incident shape and `role`
+       Preferred gather uses two deterministic `mcp/grafana/run_panel_query`
+       summaries in `deterministic_evidence_json.scada_panel_evidence`:
+       `scada:panel:incident` and `scada:panel:baseline`. Each summary has
+       `sensors.<sensor>` stats: `n`, `min`, `max`, `first`, `last`, `avg`, and
+       `unit`. Use `incident.sensors.<sensor>.max` for incident peak unless the
+       sensor is inverse/root flow where `min` may describe the trough. Use
+       `baseline.sensors.<sensor>.avg` for baseline. Do not recompute from raw JSON
+       or invent values. Attach units from `unit` and append deterministic citations
+       to `delta_summary`. Fallback gather may instead contain individual
+       `mcp/grafana/query_prometheus` archives per sensor/window; cite those with
+       `@N:L`. Set `trend` (rising | plateau | recovering | flat) from incident
+       `first` vs `last` and the min/max spread, and set `role`
        (root | symptom | correlated | normal). The alerting sensor that is simply
        high is the `symptom`; the off-band non-alerting sensor that explains it is
        the `root`. Use "n/a" for any value whose archive is missing or un-read —
@@ -288,12 +295,14 @@ function AnalyzeTelemetryEvidence(
     4. incident_id: copy the value from an annotation `incident=<id>` tag/text
        (window/resolved/cmms) when visible; otherwise "n/a". Never fabricate.
     5. likely_cause must name the ROOT sensor + mechanism, NOT restate the alert,
-       and must cite the archive line(s) that ground it (append `@N:L`).
+       and must cite the evidence that grounds it. For SCADA root-cause claims,
+       append deterministic citations, not `@N` citations.
        FORBIDDEN tautologies: "chamber temperature is high", "temperature
        exceeded threshold", or echoing alert text. A report whose cause is the
        SYMPTOM metric is wrong. Good example: "Coolant flow on cvd-chamber-01
        dropped ~45%, reducing heat removal and driving chamber temperature past
-       85 °C; temperature is the symptom, coolant flow is the root. [@4:L3]"
+       85 °C; temperature is the symptom, coolant flow is the root.
+       [deterministic:scada:panel:incident] [deterministic:scada:panel:baseline]"
     6. predictive_signal: derive a trend + rough time-to-threshold from the root
        sensor trajectory when the archives support it, e.g. "coolant flow falling
        ~3 L/min per 10 min; chamber reaches 95 °C hard limit in ~25 min if
@@ -315,6 +324,11 @@ function AnalyzeTelemetryEvidence(
 
     Incident envelope:
     {{ incident_json }}
+
+    Deterministic evidence JSON (TypeScript-owned compact SCADA summaries; cite
+    with the provided `citation` values, e.g.
+    [deterministic:scada:panel:incident]):
+    {{ deterministic_evidence_json }}
 
     {% if ctx.tags['conversation_transcript'] %}
     Session history (raw tool archives visible as @N):

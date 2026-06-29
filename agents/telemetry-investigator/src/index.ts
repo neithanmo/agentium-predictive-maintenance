@@ -3,18 +3,11 @@ import type { TelemetryInvestigatorReport, RunContext, SessionResult } from "./b
 
 // Telemetry (SCADA) investigator.
 //
-// Evidence is gathered through the BAML step-executor (`DecideInvestigationAction`),
-// NOT hand-rolled tool sessions. This is deliberate: the executor records every
-// tool `Send` as an `@N` archive in the conversation transcript and the LLM-issued
-// `PageRead` materialises the line bodies into that transcript. Only then can the
-// terminal synthesis step (`AnalyzeTelemetryEvidence`) read the real tool outputs
-// and cite them (`@N:L`). Raw `openToolSession` calls would write to provenance but
-// NOT to the transcript, leaving synthesis blind (and prone to hallucination).
-//
-// TypeScript's job here is orchestration only: build a precise, deterministic
-// coverage checklist (which sensors, which windows, which logs/annotations) as the
-// delegated investigation goal so the planner reliably gathers a complete, citable
-// evidence pack — then run the executor and hand off to synthesis.
+// TypeScript owns deterministic evidence coverage. Strict-schema host tools such
+// as Grafana `run_panel_query` are invoked imperatively with `openToolSession` so
+// brittle OpaqueJson payloads are never serialized by the LLM. Less brittle MES
+// and annotation gathers still use the generated step-executor so their `@N`
+// archives are materialised into the transcript for citation.
 
 // The stepper-sim emits MES logs; Alloy promotes `service` + `log_kind` labels.
 const MES_SERVICE = "stepper-sim";
@@ -161,6 +154,38 @@ type GatherWorkItem = {
   goal: string;
 };
 
+type PanelSensorSummary = {
+  sensor: string;
+  panelId: number;
+  panelTitle: string;
+  query: string;
+  unit: string;
+  n: number;
+  min: number;
+  max: number;
+  first: number;
+  last: number;
+  avg: number;
+  startTs: number;
+  endTs: number;
+};
+
+type PanelWindowSummary = {
+  dashboardUid: string;
+  timeRange?: unknown;
+  sensors: Record<string, PanelSensorSummary>;
+  missingSensors: string[];
+};
+
+type DeterministicEvidenceRecord = {
+  id: string;
+  toolName: string;
+  ok: boolean;
+  input: Record<string, unknown>;
+  summary?: PanelWindowSummary;
+  error?: string;
+};
+
 function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): GatherWorkItem[] {
   const machine = incidentMachine(incident);
   const inc = incidentWindow(incident);
@@ -277,6 +302,181 @@ function truncateBeforeCitation(text: string): string {
   const body = text.slice(0, text.length - citation.length);
   const maxBodyLength = Math.max(0, 200 - citation.length - 3);
   return body.length > maxBodyLength ? `${body.slice(0, maxBodyLength)}...${citation}` : text;
+}
+
+const TOOL_DEADLINE_MS = 90_000;
+const SESSION_STALL_MS = 30_000;
+
+async function runSingleSendSession(
+  toolName: string,
+  openInput: Record<string, unknown>,
+  sendInput: Record<string, unknown>,
+): Promise<unknown> {
+  let session = await openToolSession(toolName, openInput);
+  try {
+    await session.send(sendInput);
+    const startedAt = Date.now();
+    let lastProgressAt = startedAt;
+    for (;;) {
+      const now = Date.now();
+      if (now - startedAt > TOOL_DEADLINE_MS) throw new Error(`${toolName} exceeded ${TOOL_DEADLINE_MS}ms deadline`);
+      if (now - lastProgressAt > SESSION_STALL_MS) throw new Error(`${toolName} stalled (${SESSION_STALL_MS}ms with no progress)`);
+      const next = await session.continue();
+      if (next && typeof next === "object") {
+        const obj = next as Record<string, unknown>;
+        const status = typeof obj.status === "string" ? obj.status.toLowerCase() : "";
+        if (status === "streaming") {
+          lastProgressAt = Date.now();
+          continue;
+        }
+        if (status === "error") throw new Error(JSON.stringify(obj.error ?? obj));
+        await session.finish();
+        session = null as unknown as typeof session;
+        return "output" in obj ? obj.output : next;
+      }
+      await session.finish();
+      session = null as unknown as typeof session;
+      return next;
+    }
+  } catch (error) {
+    if (session) {
+      try { await session.abort(error instanceof Error ? error.message : String(error)); } catch {}
+    }
+    throw error;
+  }
+}
+
+function panelPayloadForItem(item: GatherWorkItem): Record<string, unknown> | undefined {
+  if (item.toolName !== "mcp/grafana/run_panel_query") return undefined;
+  const [, dashboardUid, panelIdsCsv, start, end] = item.signature.split("|");
+  if (!dashboardUid || !panelIdsCsv || !start || !end) return undefined;
+  return {
+    dashboardUid,
+    panelIds: panelIdsCsv.split(",").map((id) => Number(id)).filter((id) => Number.isFinite(id)),
+    queryIndex: 0,
+    start,
+    end,
+    datasourceUid: "prometheus",
+    datasourceType: "prometheus",
+    variables: {},
+  };
+}
+
+function mcpTextOutput(output: unknown): string | undefined {
+  if (!output || typeof output !== "object") return undefined;
+  const content = (output as { content?: unknown }).content;
+  if (!Array.isArray(content)) return undefined;
+  return content
+    .map((part) => (part && typeof part === "object" ? (part as { text?: unknown }).text : undefined))
+    .find((value): value is string => typeof value === "string" && value.length > 0);
+}
+
+function mcpOutputError(output: unknown): string | undefined {
+  if (!output || typeof output !== "object") return undefined;
+  const obj = output as { is_error?: unknown };
+  if (obj.is_error !== true) return undefined;
+  return mcpTextOutput(output) ?? "tool returned is_error=true";
+}
+
+const PANEL_SENSOR_INFO: Record<string, { sensor: string; unit: string }> = {
+  "1": { sensor: "temperature_celsius", unit: "°C" },
+  "2": { sensor: "coolant_flow_lpm", unit: "L/min" },
+  "3": { sensor: "vibration_mm_s", unit: "mm/s" },
+  "4": { sensor: "pressure_kpa", unit: "kPa" },
+};
+
+function roundMetric(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function summarizePanelOutput(output: unknown): PanelWindowSummary {
+  const text = mcpTextOutput(output);
+  if (!text) throw new Error("run_panel_query returned no text content");
+  const parsed = JSON.parse(text) as { dashboardUid?: unknown; results?: unknown; timeRange?: unknown };
+  const panels = parsed.results && typeof parsed.results === "object" ? parsed.results as Record<string, unknown> : {};
+  const sensors: Record<string, PanelSensorSummary> = {};
+  const missingSensors: string[] = [];
+
+  for (const [panelKey, info] of Object.entries(PANEL_SENSOR_INFO)) {
+    const panel = panels[panelKey] && typeof panels[panelKey] === "object" ? panels[panelKey] as Record<string, unknown> : undefined;
+    const series = Array.isArray(panel?.results) ? panel.results : [];
+    const values = series.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [] as Array<[number, number]>;
+      const rawValues = (entry as { values?: unknown }).values;
+      if (!Array.isArray(rawValues)) return [] as Array<[number, number]>;
+      return rawValues.flatMap((raw) => {
+        if (!Array.isArray(raw) || raw.length < 2) return [] as Array<[number, number]>;
+        const ts = Number(raw[0]);
+        const value = Number(raw[1]);
+        return Number.isFinite(ts) && Number.isFinite(value) ? [[ts, value] as [number, number]] : [];
+      });
+    });
+
+    if (values.length === 0) {
+      missingSensors.push(info.sensor);
+      continue;
+    }
+
+    const nums = values.map(([, value]) => value);
+    const timestamps = values.map(([ts]) => ts);
+    const avg = nums.reduce((sum, value) => sum + value, 0) / nums.length;
+    sensors[info.sensor] = {
+      sensor: info.sensor,
+      panelId: Number(panelKey),
+      panelTitle: typeof panel?.panelTitle === "string" ? panel.panelTitle : info.sensor,
+      query: typeof panel?.query === "string" ? panel.query : "n/a",
+      unit: info.unit,
+      n: nums.length,
+      min: roundMetric(Math.min(...nums)),
+      max: roundMetric(Math.max(...nums)),
+      first: roundMetric(nums[0]),
+      last: roundMetric(nums[nums.length - 1]),
+      avg: roundMetric(avg),
+      startTs: Math.min(...timestamps),
+      endTs: Math.max(...timestamps),
+    };
+  }
+
+  return {
+    dashboardUid: typeof parsed.dashboardUid === "string" ? parsed.dashboardUid : "n/a",
+    timeRange: parsed.timeRange,
+    sensors,
+    missingSensors,
+  };
+}
+
+async function gatherPanelQueryDeterministically(item: GatherWorkItem): Promise<DeterministicEvidenceRecord> {
+  const payload = panelPayloadForItem(item);
+  if (!payload) throw new Error(`${item.id}: invalid panel work item signature`);
+  // Direct host-tool sessions send raw MCP params. The generated BAML OpaqueJson
+  // wrapper is only for LLM step-executor transport; passing {opaque_json: ...}
+  // here makes Grafana MCP see no top-level panelIds.
+  const output = await runSingleSendSession(item.toolName, {}, payload);
+  const error = mcpOutputError(output);
+  if (error) throw new Error(error);
+  const summary = summarizePanelOutput(output);
+  if (summary.missingSensors.length > 0) throw new Error(`run_panel_query missing sensor values: ${summary.missingSensors.join(", ")}`);
+  return { id: item.id, toolName: item.toolName, ok: true, input: payload, summary };
+}
+
+function deterministicEvidenceJson(records: DeterministicEvidenceRecord[]): string {
+  return JSON.stringify({
+    scada_panel_evidence: records.map((record) => ({
+      id: record.id,
+      ok: record.ok,
+      citation: `deterministic:${record.id}`,
+      input: record.input,
+      summary: record.summary,
+      error: record.error,
+    })),
+  });
+}
+
+function analyzeTelemetryEvidenceWithDeterministicInput(args: {
+  incident_json: string;
+  deterministic_evidence_json: string;
+}): Promise<TelemetryInvestigatorReport> {
+  return (AnalyzeTelemetryEvidence as unknown as (input: typeof args) => Promise<TelemetryInvestigatorReport>)(args);
 }
 
 // Deterministic guardrails over the LLM synthesis: bound evidence line lengths,
@@ -485,6 +685,7 @@ __chat_register({
     // opaque dashboard-panel payloads because the compact header may truncate the
     // start/end window before it differs.
     const materializedArchives = new Set<string>();
+    const deterministicEvidence: DeterministicEvidenceRecord[] = [];
     const shortfalls: string[] = [];
     let stopGather = false;
 
@@ -499,6 +700,28 @@ __chat_register({
         continue;
       }
       seenSignatures.add(item.signature);
+
+      if (item.toolName === "mcp/grafana/run_panel_query") {
+        try {
+          const record = await gatherPanelQueryDeterministically(item);
+          deterministicEvidence.push(record);
+          const ref = `deterministic:${item.id}`;
+          completed.set(item.id, ref);
+          ctx.emit.message(`gather ${item.id}: deterministic ${item.toolName} ok ref=${ref} coverage=${completed.size}/${workItems.length}`);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          deterministicEvidence.push({
+            id: item.id,
+            toolName: item.toolName,
+            ok: false,
+            input: panelPayloadForItem(item) ?? {},
+            error: reason,
+          });
+          shortfalls.push(`${item.id}: deterministic ${item.toolName} failed: ${truncateLine(reason)}`);
+          ctx.emit.message(`gather ${item.id}: deterministic ${item.toolName} failed: ${truncateLine(reason)}`);
+        }
+        continue;
+      }
 
       let succeeded = false;
       let fatal = false;
@@ -585,17 +808,10 @@ __chat_register({
     }
 
     const missing = workItems.filter((item) => !completed.has(item.id)).map((item) => item.id);
-    if (missing.length > 0 || shortfalls.length > 0) {
-      return {
-        error: [
-          `evidence coverage guard failed: completed ${completed.size}/${workItems.length} work item(s)`,
-          missing.length > 0 ? `missing: ${missing.join(", ")}` : undefined,
-          shortfalls.length > 0 ? `shortfalls: ${shortfalls.join("; ")}` : undefined,
-        ]
-          .filter((line): line is string => typeof line === "string")
-          .join(" | "),
-      };
-    }
+    const gatherNote = [
+      missing.length > 0 ? `missing: ${missing.join(", ")}` : undefined,
+      shortfalls.length > 0 ? `shortfalls: ${shortfalls.join("; ")}` : undefined,
+    ].filter((line): line is string => typeof line === "string").join(" | ");
 
     if (coordinatorRemainingMs() < MIN_SYNTHESIS_MARGIN_MS) {
       const deadlineReport: TelemetryInvestigatorReport = {
@@ -615,11 +831,12 @@ __chat_register({
       return { message: JSON.stringify(deadlineReport) };
     }
 
-    ctx.emit.message(`Gathered ${completed.size} materialised archive(s): ${Array.from(completed.entries()).map(([id, ref]) => `${id}=${ref}`).join(", ")}`);
-    ctx.emit.message("Synthesising evidence from materialised tool archives");
+    ctx.emit.message(`Gathered ${completed.size} evidence item(s): ${Array.from(completed.entries()).map(([id, ref]) => `${id}=${ref}`).join(", ")}`);
+    if (gatherNote) ctx.emit.message(`Evidence coverage incomplete; synthesising partial report: ${gatherNote}`);
+    ctx.emit.message("Synthesising evidence from deterministic SCADA evidence plus materialised tool archives");
     let report: TelemetryInvestigatorReport;
     try {
-      report = normalizeReport(await AnalyzeTelemetryEvidence({ incident_json: brief }), incident);
+      report = normalizeReport(await analyzeTelemetryEvidenceWithDeterministicInput({ incident_json: brief, deterministic_evidence_json: deterministicEvidenceJson(deterministicEvidence) }), incident, gatherNote || undefined);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return { error: `synthesis failed: ${reason}` };
