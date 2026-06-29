@@ -45,7 +45,7 @@ RUN cargo build --release \
       -p baml-agent-runner \
       -p baml-rt-builder \
       -p cargo-agent-platform \
-      --features baml-agent-runner/grafana-alerts,baml-agent-runner/slack-notify,baml-rt-builder/slack-notify \
+      --features baml-agent-runner/grafana-alerts,baml-agent-runner/slack-notify,baml-rt-builder/grafana-alerts,baml-rt-builder/slack-notify \
       --bins
 
 FROM debian:bookworm-slim AS runtime

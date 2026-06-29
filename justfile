@@ -259,7 +259,7 @@ dev-runner:
     export GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-admin}"
     echo "[dev-runner] serving {{local_serve_addr}} | mcp=$cfg | provenance={{demo_dir}}/.run/provenance.db"
     cd "$repo_root"
-    cargo run -p baml-agent-runner --all-features -- \
+    cargo run -p baml-agent-runner --features baml-agent-runner/grafana-alerts,baml-agent-runner/slack-notify -- \
       --a2a-stdio \
       --serve-http '{{local_serve_addr}}' \
       --provenance-db "{{demo_dir}}/.run/provenance.db"
@@ -277,7 +277,7 @@ dev-setup:
     token="${RUNNER_TOKEN:-demo-runner-token}"
     export GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-admin}"
 
-    cli=(cargo run -q -p cargo-agent-platform --)
+    cli=(cargo run -q -p cargo-agent-platform --features baml-rt-builder/grafana-alerts,baml-rt-builder/slack-notify --)
     if command -v cargo-agent-platform >/dev/null 2>&1; then cli=(cargo-agent-platform); fi
 
     agents=(
@@ -305,7 +305,7 @@ dev-regen path:
     set -euo pipefail
     repo_root="$(cd "{{demo_dir}}/../.." && pwd)"
     repo_url="{{local_runner_url}}/repository"
-    cli=(cargo run -q -p cargo-agent-platform --)
+    cli=(cargo run -q -p cargo-agent-platform --features baml-rt-builder/grafana-alerts,baml-rt-builder/slack-notify --)
     if command -v cargo-agent-platform >/dev/null 2>&1; then cli=(cargo-agent-platform); fi
     cd "$repo_root"
     "${cli[@]}" regen --repository-url "$repo_url" --path "{{demo_dir}}/{{path}}"
