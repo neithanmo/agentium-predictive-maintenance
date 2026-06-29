@@ -63,6 +63,7 @@ services:
       tag: ""
     replicas: 1
     port: 8080
+    faultRampSeconds: 60
     resources:
       requests:
         cpu: 100m

@@ -1,4 +1,8 @@
-use std::{net::SocketAddr, sync::Arc, time::{Duration, Instant}};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
@@ -22,9 +26,9 @@ const TELEMETRY_TICK_MS: u64 = 1_000;
 const MES_LOG_INTERVAL_TICKS: u64 = 10;
 const MES_RECIPE: &str = "CVD-OXIDE-7";
 const MES_STEPS: [&str; 4] = ["load", "deposition", "anneal", "unload"];
-const FAULT_RAMP_SECS: f64 = 180.0;
-const FAULT_PLATEAU_SECS: f64 = 300.0;
-const FAULT_RECOVERY_SECS: f64 = 120.0;
+const DEFAULT_FAULT_RAMP_SECS: f64 = 60.0;
+const DEFAULT_FAULT_PLATEAU_SECS: f64 = 300.0;
+const DEFAULT_FAULT_RECOVERY_SECS: f64 = 120.0;
 
 #[derive(Clone, Copy, Debug)]
 struct SensorSetpoints {
@@ -93,11 +97,31 @@ fn smoothstep(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+fn env_f64(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v: &f64| v.is_finite() && *v > 0.0)
+        .unwrap_or(default)
+}
+
+fn fault_ramp_secs() -> f64 {
+    env_f64("FAULT_RAMP_SECS", DEFAULT_FAULT_RAMP_SECS)
+}
+
+fn fault_plateau_secs() -> f64 {
+    env_f64("FAULT_PLATEAU_SECS", DEFAULT_FAULT_PLATEAU_SECS)
+}
+
+fn fault_recovery_secs() -> f64 {
+    env_f64("FAULT_RECOVERY_SECS", DEFAULT_FAULT_RECOVERY_SECS)
+}
+
 fn fault_severity(elapsed: Duration) -> f64 {
     let t = elapsed.as_secs_f64();
-    let ramp_end = FAULT_RAMP_SECS;
-    let plateau_end = ramp_end + FAULT_PLATEAU_SECS;
-    let recovery_end = plateau_end + FAULT_RECOVERY_SECS;
+    let ramp_end = fault_ramp_secs();
+    let plateau_end = ramp_end + fault_plateau_secs();
+    let recovery_end = plateau_end + fault_recovery_secs();
 
     if t <= 0.0 {
         return 0.0;
@@ -109,7 +133,7 @@ fn fault_severity(elapsed: Duration) -> f64 {
         return 1.0;
     }
     if t < recovery_end {
-        let recovery_t = (t - plateau_end) / FAULT_RECOVERY_SECS;
+        let recovery_t = (t - plateau_end) / fault_recovery_secs();
         return 1.0 - smoothstep(recovery_t);
     }
     0.0
@@ -472,8 +496,8 @@ fn mes_chamber_state(active_fault: &Option<ActiveFault>) -> (&'static str, Optio
 
     let incident_id = active.profile.incident_id.as_deref();
     let elapsed = active.elapsed();
-    let recovery_start = FAULT_RAMP_SECS + FAULT_PLATEAU_SECS;
-    let recovery_end = recovery_start + FAULT_RECOVERY_SECS;
+    let recovery_start = fault_ramp_secs() + fault_plateau_secs();
+    let recovery_end = recovery_start + fault_recovery_secs();
     let t = elapsed.as_secs_f64();
     if t >= recovery_start && t < recovery_end {
         ("recovering", incident_id)

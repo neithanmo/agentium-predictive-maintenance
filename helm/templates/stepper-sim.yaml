@@ -48,6 +48,8 @@ spec:
               value: "8080"
             - name: RUST_LOG
               value: "info"
+            - name: FAULT_RAMP_SECS
+              value: {{ .Values.services.stepperSim.faultRampSeconds | quote }}
           readinessProbe:
             httpGet:
               path: /readyz
