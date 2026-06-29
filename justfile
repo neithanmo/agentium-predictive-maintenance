@@ -403,6 +403,13 @@ status namespace=default_namespace runner_url='http://127.0.0.1:18080':
       echo "=== runner unreachable at {{runner_url}} — run: just pf-start ==="
     fi
 
+# Restart the Agentium runner StatefulSet and wait for rollout.
+restart-runner namespace=default_namespace:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kubectl -n '{{namespace}}' rollout restart statefulset/agentium-runner
+    kubectl -n '{{namespace}}' rollout status statefulset/agentium-runner --timeout=5m
+
 # Rebuild/reload images and restart workloads in cluster.
 reload kind='k3d' namespace=default_namespace:
     #!/usr/bin/env bash
