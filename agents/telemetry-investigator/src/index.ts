@@ -169,8 +169,8 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     pageReadLimit: METRIC_PAGE_READ_LIMIT,
     goal: [
       ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE Prometheus Send for this item and materialise/read the archive. Do not choose Loki or annotations.",
-      `Send mcp/grafana/query_prometheus with this exact input; read the resulting archive with offset=0 limit=${METRIC_PAGE_READ_LIMIT}:`,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE Prometheus Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Loki or annotations.",
+      `Send mcp/grafana/query_prometheus with this exact input (one Send only, no re-issue):`,
       `- datasourceUid: prometheus`,
       `- expr: ${expr}`,
       `- queryType: range`,
@@ -208,8 +208,8 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     pageReadLimit: LOG_PAGE_READ_LIMIT,
     goal: [
       ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE Loki Send for this item and materialise/read the archive. Do not choose Prometheus or annotations.",
-      `Send mcp/grafana/query_loki_logs with this exact input; read the resulting archive with offset=0 limit=${LOG_PAGE_READ_LIMIT}:`,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE Loki Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Prometheus or annotations.",
+      `Send mcp/grafana/query_loki_logs with this exact input (one Send only, no re-issue):`,
       `- datasourceUid: loki`,
       `- logql: ${mesLogql}`,
       `- queryType: range`,
@@ -228,8 +228,8 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     pageReadLimit: LOG_PAGE_READ_LIMIT,
     goal: [
       ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE annotations Send for this item and materialise/read the archive. Do not choose Prometheus or Loki.",
-      `Send mcp/grafana/get_annotations with this exact input; read the resulting archive with offset=0 limit=${LOG_PAGE_READ_LIMIT}:`,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE annotations Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Prometheus or Loki.",
+      `Send mcp/grafana/get_annotations with this exact input (one Send only, no re-issue):`,
       `- tags: kind=cmms, ${machineTag}`,
       `- from: ${ann.cmmsFromMs}`,
       `- to: ${ann.cmmsToMs}`,
@@ -246,8 +246,8 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     pageReadLimit: LOG_PAGE_READ_LIMIT,
     goal: [
       ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE annotations Send for this item and materialise/read the archive. Do not choose Prometheus or Loki.",
-      `Send mcp/grafana/get_annotations with this exact input; read the resulting archive with offset=0 limit=${LOG_PAGE_READ_LIMIT}:`,
+      "SINGLE WORK ITEM MODE: execute EXACTLY ONE annotations Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Prometheus or Loki.",
+      `Send mcp/grafana/get_annotations with this exact input (one Send only, no re-issue):`,
       `- tags: agentium-demo, ${machineTag}`,
       `- from: ${ann.incidentFromMs}`,
       `- to: ${ann.incidentToMs}`,
@@ -418,9 +418,10 @@ function envelopeHasPageRead(steps: unknown[], archiveRef?: string): boolean {
 function envelopeLooksLikeExpectedWork(steps: unknown[], item: GatherWorkItem): boolean {
   const openedTool = envelopeToolName(steps);
   const archiveRef = envelopeArchiveRef({ steps });
-  const hasRead = envelopeHasPageRead(steps, archiveRef);
   if (openedTool !== item.toolName) return false;
-  if (!archiveRef || !hasRead) return false;
+  // Credit on a materialised archive from the expected tool; a PageRead is not
+  // required (the Send result is captured inline and synthesis reads @N archives).
+  if (!archiveRef) return false;
 
   const softPromCheck = prometheusSoftCheck(steps, item);
   if (softPromCheck === false) console.warn(`gather ${item.id}: Prometheus soft-check mismatch header=${firstSendHeader(steps) ?? "n/a"}`);
@@ -474,7 +475,12 @@ __chat_register({
 
     // Drive generated step-executor once per work item. TypeScript owns coverage;
     // LLM owns tool Send/read choice so every archive remains visible for citations.
-    const PER_ITEM_MAX_STEPS = 8;
+    // Cap at 2 hops/item (one Send + at most one read). A Send auto-materialises its
+    // result inline as an @N archive that synthesis can read, so extra hops only let
+    // the model re-issue the same query (observed 7+ redundant Sends/item — e.g. the
+    // temperature query 36x), which blew the coordinator deadline. Until the runtime
+    // surfaces the full archive ledger and dedups identical Sends, we bound it here.
+    const PER_ITEM_MAX_STEPS = 2;
     // No blanket retry: runtime envelope parsing is now aligned with real hop
     // results, so false coverage misses must not double gather runtime into the
     // coordinator's 600s A2A deadline.
@@ -556,10 +562,11 @@ __chat_register({
           lastShortfall = `${item.id}: no archive ref materialised`;
           continue;
         }
-        if (!hasRead) {
-          lastShortfall = `${item.id}: archive ${archiveRef} was not PageRead/SearchRead`;
-          continue;
-        }
+        // No PageRead requirement to credit coverage: the Send already captured the
+        // result inline in @${archiveRef}, and AnalyzeTelemetryEvidence reads @N
+        // archives straight from the transcript. Requiring an explicit read here was
+        // busywork the model often skipped (burning hops re-Sending instead). hasRead
+        // is kept above only for the audit emit.
         if (!expected) {
           lastShortfall = `${item.id}: executor ran unexpected tool/input; archive=${archiveRef}; tool=${actualTool}; ops=${stepSummary}`;
           continue;
@@ -589,21 +596,40 @@ __chat_register({
     ].filter((line): line is string => typeof line === "string").join(" | ");
 
     if (coordinatorRemainingMs() < MIN_SYNTHESIS_MARGIN_MS) {
-      const deadlineReport: TelemetryInvestigatorReport = {
-        machine: incidentMachine(incident),
-        alert_name: incident.alertName ?? "GrafanaAlert",
-        status: incident.status ?? "unknown",
-        incident_id: incident.fingerprint ?? incident.contextId ?? "n/a",
-        metrics: [],
-        mes_samples: [],
-        maintenance_history: [],
-        likely_cause: "n/a",
-        confidence: "low",
-        predictive_signal: "n/a",
-        open_questions: ["Synthesis skipped to return before coordinator deadline."],
-        caveats: [`Gathered ${completed.size}/${workItems.length} archives but skipped synthesis with ${coordinatorRemainingMs()}ms coordinator budget remaining.`],
-      };
-      return { message: JSON.stringify(deadlineReport) };
+      // Under deadline pressure, do NOT discard already-materialised archives.
+      // AnalyzeTelemetryEvidence reads @N archives from the transcript, so synthesise
+      // over whatever we gathered (one bounded LLM call that fits the remaining margin)
+      // and flag the shortfall. Only fall back to an empty report if synthesis fails.
+      const deadlineNote = [
+        gatherNote || undefined,
+        `Synthesised under deadline pressure: ${completed.size}/${workItems.length} archives gathered with ${coordinatorRemainingMs()}ms coordinator budget remaining.`,
+      ].filter((line): line is string => typeof line === "string" && line.length > 0).join(" | ");
+      ctx.emit.message(`Deadline pressure; synthesising from ${completed.size}/${workItems.length} gathered archive(s)`);
+      try {
+        const partial = normalizeReport(
+          await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: "{}" }),
+          incident,
+          deadlineNote,
+        );
+        return { message: JSON.stringify(partial) };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        const deadlineReport: TelemetryInvestigatorReport = {
+          machine: incidentMachine(incident),
+          alert_name: incident.alertName ?? "GrafanaAlert",
+          status: incident.status ?? "unknown",
+          incident_id: incident.fingerprint ?? incident.contextId ?? "n/a",
+          metrics: [],
+          mes_samples: [],
+          maintenance_history: [],
+          likely_cause: "n/a",
+          confidence: "low",
+          predictive_signal: "n/a",
+          open_questions: ["Synthesis failed under deadline pressure."],
+          caveats: [`Gathered ${completed.size}/${workItems.length} archives but synthesis failed with ${coordinatorRemainingMs()}ms budget remaining: ${reason}`],
+        };
+        return { message: JSON.stringify(deadlineReport) };
+      }
     }
 
     ctx.emit.message(`Gathered ${completed.size} evidence item(s): ${Array.from(completed.entries()).map(([id, ref]) => `${id}=${ref}`).join(", ")}`);
