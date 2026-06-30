@@ -23,8 +23,8 @@
 class TelemetryFinding {
   name string @description("Sensor id: temperature_celsius | vibration_mm_s | pressure_kpa | coolant_flow_lpm.")
   query string @description("PromQL expression that was executed for this sensor.")
-  baseline string @description("Representative pre-incident value with unit, e.g. \"62.0 °C\" or \"40 L/min\". Use \"n/a\" when not derivable from the baseline-window archive.")
-  incident_peak string @description("Peak/representative value over the incident window with unit, e.g. \"86.4 °C\" or \"22 L/min\". Use \"n/a\" when not derivable.")
+  baseline string @description("Representative pre-incident value, copied from the BASELINE-window archive for this sensor, with unit (e.g. \"<value> °C\", \"<value> L/min\"). Use \"n/a\" when not derivable from the baseline-window archive. Do NOT invent a number.")
+  incident_peak string @description("Peak/representative value over the INCIDENT-window archive for this sensor, with unit (e.g. \"<value> °C\", \"<value> L/min\"). Use \"n/a\" when not derivable. Do NOT invent a number.")
   delta_summary string @description("One short sentence comparing incident vs baseline (magnitude + direction).")
   trend string @description("rising | plateau | recovering | flat — the within-incident trajectory.")
   role string @description("root | symptom | correlated | normal. The alerting sensor that is merely high is the symptom; the off-band non-alerting sensor that explains it is the root.")
@@ -52,7 +52,7 @@ class TelemetryInvestigatorReport {
   likely_cause string @description("One concrete sentence naming the ROOT sensor + mechanism, grounded in transcript evidence. Must NOT merely restate the alerting (symptom) metric.")
   confidence string @description("high | medium | low | unknown.")
   predictive_signal string @description("Trend + rough time-to-threshold if uncorrected, e.g. \"coolant flow falling ~3 L/min per 10 min; chamber hits 95 °C hard limit in ~25 min\". Use \"n/a\" when not derivable.")
-  open_questions string[] @description("1–3 short operator next actions grounded in evidence.")
+  open_questions string[] @description("1–3 imperative operator next actions grounded in evidence. Start each with a verb (e.g. \"Inspect coolant pump for blockage.\", \"Replace coolant filter.\"). These are ACTIONS, never questions — do not phrase as \"What is…?\" or \"Has there been…?\".")
   caveats string[] @description("Caveats about evidence sources.")
 }
 
@@ -144,33 +144,41 @@ function DecideInvestigationAction(
   "#
 }
 
-/// Terminal synthesis. Reads materialised tool archives visible in transcript.
-/// No tool calls here.
+/// Terminal synthesis. Reads materialised tool archives passed explicitly in
+/// `deterministic_evidence_json` (TS extracts them from the gather steps). No tool
+/// calls here.
 function AnalyzeTelemetryEvidence(
   incident_json: string,
   deterministic_evidence_json: string,
 ) -> TelemetryInvestigatorReport {
-  client SynthesisClient
+  client DefaultClient
   prompt #"
     You are the SCADA telemetry investigator synthesis step. Evidence gathering is
-    complete. Use only materialised transcript archives below as @N entries. Ignore
-    `deterministic_evidence_json`; it is retained only for backwards-compatible
-    function signature. Do NOT propose further tool calls.
+    complete. The materialised tool archives are provided in `deterministic_evidence_json`
+    as `{ "incident_window": {...}, "baseline_window": {...}, "archives": [ { "ref": "@N",
+    "tool": "...", "sensor": "scada_...", "window": "incident|baseline|other", "query": "...",
+    "body": "<raw tool JSON>" } ] }`. Each archive is pre-labelled with its `sensor` and
+    `window` — TRUST those labels; do not re-derive which archive is which.
+    Read every value from the archive bodies. Do NOT propose further tool calls.
 
     Topology: chamber temperature is regulated by coolant flow. Alerting sensor is
-    symptom; root cause is a different off-band sensor, usually coolant flow.
+    symptom; root cause is a different off-band sensor, usually coolant flow. Coolant
+    flow is the ROOT when its incident value is BELOW its baseline (flow dropped →
+    insufficient cooling → temperature rose). A higher incident value is NOT a fault.
 
-    Every value you emit MUST be copied from a visible archive line. Cite with
-    `@N:L` or `@N:L1-L2`. If no archive supports a value, emit "n/a". Never infer,
-    recall, or copy values from prompt examples.
+    Every value you emit MUST be copied from an archive body in `deterministic_evidence_json`.
+    Cite the archive it came from by its `ref` (e.g. `@22`). If no archive supports a
+    value, emit "n/a". Never invent a number or copy the schema's example placeholders.
 
     Required behaviour:
     1. Emit one `metrics` row per SCADA sensor: temperature_celsius,
-       vibration_mm_s, pressure_kpa, coolant_flow_lpm. Use incident and baseline
-       `mcp/grafana/query_prometheus` archives. Cite baseline, incident_peak,
-       delta_summary, and likely_cause with `@N:L`. Set role: root | symptom |
-       correlated | normal. Alerting high sensor is symptom; off-band explaining
-       sensor is root. Do not drop rows; use "n/a" for unread/missing values.
+       vibration_mm_s, pressure_kpa, coolant_flow_lpm. For each sensor:
+       - `baseline` = representative value from the archive with `window: "baseline"`.
+       - `incident_peak` = representative value from the archive with `window: "incident"`.
+       Match archives to sensors by the `sensor` label. Do NOT swap windows. Cite each
+       value with its archive `ref`. Set role: root | symptom | correlated | normal.
+       Alerting high sensor is symptom; the off-band sensor that explains it (e.g.
+       coolant flow below baseline) is root. Use "n/a" for missing values, never drop rows.
     2. `mes_samples`: [] unless visible `mcp/grafana/query_loki_logs` archive has
        line bodies. Copy 2–5 lines verbatim and cite each in `why`.
     3. `maintenance_history`: only from visible `mcp/grafana/get_annotations`
@@ -190,8 +198,11 @@ function AnalyzeTelemetryEvidence(
     Incident envelope:
     {{ incident_json }}
 
+    Materialised tool archives (read all values from here):
+    {{ deterministic_evidence_json }}
+
     {% if ctx.tags['conversation_transcript'] %}
-    Session history (raw tool archives visible as @N):
+    Additional session history (raw tool archives visible as @N):
     {{ ctx.tags['conversation_transcript'] }}
     {% endif %}
 
@@ -202,15 +213,6 @@ function AnalyzeTelemetryEvidence(
 }
 
 client DefaultClient {
-  provider openai-generic
-  options {
-    model "x-ai/grok-4.3"
-    base_url "https://openrouter.ai/api/v1"
-    api_key env.OPENROUTER_API_KEY
-  }
-}
-
-client SynthesisClient {
   provider openai-generic
   options {
     model "x-ai/grok-4.3"

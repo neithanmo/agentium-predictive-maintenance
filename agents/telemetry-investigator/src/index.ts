@@ -323,13 +323,6 @@ function sendToolName(step: unknown): string | undefined {
   return typeof toolName === "string" ? toolName : undefined;
 }
 
-function envelopeToolName(steps: unknown[]): string | undefined {
-  const explicit = steps.map(sendToolName).find((tool): tool is string => typeof tool === "string");
-  if (explicit) return explicit;
-  const header = firstSendHeader(steps);
-  return header?.match(/(?:^@\d+\s*·\s*)?([^:]+):Send\(/)?.[1];
-}
-
 function resultText(step: unknown): string | undefined {
   const content = (asHop(step)?.result as { content?: unknown } | null | undefined)?.content;
   if (!Array.isArray(content)) return undefined;
@@ -338,79 +331,9 @@ function resultText(step: unknown): string | undefined {
     .find((text): text is string => typeof text === "string" && text.length > 0);
 }
 
-function firstSendHeader(steps: unknown[]): string | undefined {
-  return steps.map(outputHeader).find((header): header is string => typeof header === "string" && header.includes(":Send("));
-}
-
-function headerArg(header: string | undefined, key: string): string | undefined {
-  if (!header) return undefined;
-  const match = header.match(new RegExp(`${key}=\\"([^\\"]+)\\"`));
-  return match?.[1];
-}
-
-function expectedPrometheusSignals(item: GatherWorkItem): { metric: string; machine: string; endTime: string } | undefined {
-  if (item.toolName !== "mcp/grafana/query_prometheus") return undefined;
-  const [, expr, , endTime] = item.signature.split("|");
-  const metric = expr?.match(/^([^{}]+)/)?.[1];
-  const machine = expr?.match(/machine="([^"]+)"/)?.[1];
-  return metric && machine && endTime ? { metric, machine, endTime } : undefined;
-}
-
-function prometheusSoftCheck(steps: unknown[], item: GatherWorkItem): boolean | undefined {
-  const expected = expectedPrometheusSignals(item);
-  if (!expected) return undefined;
-  const header = firstSendHeader(steps);
-  const body = steps.map(resultText).find((text): text is string => typeof text === "string");
-  if (!header || !body) return undefined;
-  return headerArg(header, "endTime") === expected.endTime
-    && body.includes(`"__name__":"${expected.metric}"`)
-    && body.includes(`"machine":"${expected.machine}"`);
-}
-
-function normalizedSendHeader(steps: unknown[]): string | undefined {
-  const header = firstSendHeader(steps);
-  return header?.replace(/^@\d+\s*·\s*/, "");
-}
-
-// Best-effort identity only. Runtime headers truncate query args and omit some
-// inputs, so never use this for strict coverage matching.
-function reconstructSignature(steps: unknown[]): string | undefined {
-  return normalizedSendHeader(steps);
-}
-
 function envelopeStepSummary(steps: unknown[]): string {
   const ops = steps.map(stepOp).filter((op): op is string => typeof op === "string");
   return ops.length > 0 ? ops.join("→") : "n/a";
-}
-
-function envelopeArchiveRef(envelope: { steps?: unknown[] }): string | undefined {
-  const steps = Array.isArray(envelope.steps) ? envelope.steps : [];
-  for (let i = steps.length - 1; i >= 0; i -= 1) {
-    const ref = archiveRefFromStep(steps[i]);
-    if (ref) return ref;
-  }
-  return undefined;
-}
-
-function envelopeHasPageRead(steps: unknown[], archiveRef?: string): boolean {
-  return steps.some((step) => {
-    const output = outputString(step);
-    if (!output) return false;
-    return archiveRef ? output.includes(`cat -n ${archiveRef}`) || output.includes("cat -n @") : output.includes("cat -n @");
-  });
-}
-
-function envelopeLooksLikeExpectedWork(steps: unknown[], item: GatherWorkItem): boolean {
-  const openedTool = envelopeToolName(steps);
-  const archiveRef = envelopeArchiveRef({ steps });
-  if (openedTool !== item.toolName) return false;
-  // Credit on a materialised archive from the expected tool; a PageRead is not
-  // required (the Send result is captured inline and synthesis reads @N archives).
-  if (!archiveRef) return false;
-
-  const softPromCheck = prometheusSoftCheck(steps, item);
-  if (softPromCheck === false) console.warn(`gather ${item.id}: Prometheus soft-check mismatch header=${firstSendHeader(steps) ?? "n/a"}`);
-  return true;
 }
 
 function normalizeReport(
@@ -439,43 +362,156 @@ function normalizeReport(
 }
 
 // --- Self-driven gather support -------------------------------------------------
+//
+// Coverage is judged from STRUCTURAL step facts only — never by matching the
+// runtime's Send-header string back to a work item. Runtime headers truncate long
+// args (`expr="scada_chamber_pressur…"`, `tags=[2 items]`), so the discriminating
+// token (full metric name / tag) is absent and per-item string matching silently
+// under-counts — which previously spawned a pointless follow-up that blew the
+// coordinator deadline. The two facts that survive truncation:
+//   1. the tool name — it sits at the HEAD of the header
+//      (`mcp/grafana/<tool>:Send(`), before the truncation point;
+//   2. the op + archive_ref — runtime step structure, not a parsed string.
+// We also trust the model's own completion signal: it returns null (→ a terminal
+// Finish step) only once its delegated checklist is satisfied.
 
-// Does a materialised Send header identify this work item? Headers truncate long
-// exprs, so match on tool + a short stable token (+ endTime for Prometheus, so
-// incident and baseline windows of the same sensor are not confused).
-function archiveMatchesItem(header: string, item: GatherWorkItem): boolean {
-  if (!header.includes(`${item.toolName}:Send(`)) return false;
-  if (item.toolName === "mcp/grafana/query_prometheus") {
-    const sig = expectedPrometheusSignals(item);
-    if (!sig) return false;
-    return header.includes(`endTime="${sig.endTime}"`) && header.includes(sig.metric.trim());
+// Last meaningful op in a session (skips trailing nulls/unknowns).
+function lastStepOp(steps: unknown[]): string | undefined {
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const op = stepOp(steps[i]);
+    if (op) return op;
   }
-  if (item.toolName === "mcp/grafana/query_loki_logs") return true; // single Loki item
-  // get_annotations: cmms vs incident-window differ by their leading tag token.
-  const tagToken = item.signature.split("|")[1]?.split(",")[0];
-  return tagToken ? header.includes(tagToken) : true;
+  return undefined;
 }
 
-// Credit each expected work item against the materialised Send archives in this
-// session's steps. No PageRead is required — synthesis reads @N from the transcript.
-function creditCoverage(
-  steps: unknown[],
-  workItems: GatherWorkItem[],
-  completed: Map<string, string>,
-  materializedArchives: Set<string>,
-): void {
+// Did the model self-terminate (returned null/string → Finish), as opposed to the
+// executor being cut off at max_steps mid-gather? A clean finish is the model
+// asserting that its delegated evidence checklist is complete.
+function sessionFinishedClean(steps: unknown[]): boolean {
+  const op = lastStepOp(steps);
+  return op === "Finish" || op === "ReadOnlyFinish";
+}
+
+// Tool name from a Send step. Prefer the typed step field; fall back to the header
+// PREFIX, which is never truncated (truncation hits args deep in the parens).
+function sendStepToolName(step: unknown): string | undefined {
+  return sendToolName(step)
+    ?? outputHeader(step)?.match(/(?:^@\d+\s*·\s*)?(mcp\/grafana\/[a-z_]+):Send\(/)?.[1];
+}
+
+// Count materialised Send archives, total and per tool. A Send credits coverage
+// when it produced an archive_ref; no header-arg matching, no PageRead required.
+function tallyMaterializedSends(steps: unknown[]): { total: number; perTool: Record<string, number> } {
+  const perTool: Record<string, number> = {};
+  let total = 0;
   for (const step of steps) {
+    if (stepOp(step) !== "Send" || !archiveRefFromStep(step)) continue;
+    total += 1;
+    const tool = sendStepToolName(step);
+    if (tool) perTool[tool] = (perTool[tool] ?? 0) + 1;
+  }
+  return { total, perTool };
+}
+
+type GatheredArchive = { ref: string; tool: string; query: string; body: string };
+
+// Pull the materialised tool-result bodies out of the gather steps. These ARE the
+// archives synthesis must read: the runner captures each Send's FULL result inline
+// in the step record (envelope.steps[].result.content[].text), so we hand them to
+// synthesis explicitly via deterministic_evidence_json. We do NOT rely on a runtime
+// `conversation_transcript` tag — it is empty for the standalone AnalyzeTelemetryEvidence
+// call, which is why synthesis was previously data-blind and copied schema examples.
+function collectArchives(steps: unknown[]): GatheredArchive[] {
+  const out: GatheredArchive[] = [];
+  for (const step of steps) {
+    if (stepOp(step) !== "Send") continue;
     const ref = archiveRefFromStep(step);
-    const header = outputHeader(step);
-    if (!ref || !header || !header.includes(":Send(") || materializedArchives.has(ref)) continue;
-    materializedArchives.add(ref);
-    const item = workItems.find((it) => !completed.has(it.id) && archiveMatchesItem(header, it));
-    if (item) completed.set(item.id, ref);
+    const body = resultText(step);
+    if (!ref || !body) continue;
+    out.push({
+      ref,
+      tool: (sendStepToolName(step) ?? "unknown").replace("mcp/grafana/", ""),
+      query: (outputHeader(step) ?? "").replace(/^@\d+\s*·\s*/, ""),
+      body,
+    });
+  }
+  return out;
+}
+
+// Per-archive body cap — keeps the synthesis prompt bounded. Incident/baseline range
+// queries are ~20 points each (small); this only guards against a pathological blob.
+const MAX_ARCHIVE_BODY_CHARS = 8000;
+
+type MsWindow = { startMs: number; endMs: number };
+
+// Deterministically derive {sensor, window} from a Prometheus result body so synthesis
+// never has to guess which archive is which. The body carries the FULL metric name
+// (`__name__`, untruncated) and the sample timestamps, so we classify the archive's
+// window by its first sample. Non-Prometheus bodies (Loki/annotations) yield {}.
+function archiveLabels(body: string, inc: MsWindow, base: MsWindow): { sensor?: string; window?: string } {
+  try {
+    const parsed = JSON.parse(body) as { data?: Array<{ metric?: { __name__?: unknown }; values?: unknown }> };
+    const series = Array.isArray(parsed?.data) ? parsed.data : undefined;
+    if (!series || series.length === 0) return {};
+    const names = new Set<string>();
+    let firstTsMs: number | undefined;
+    for (const s of series) {
+      const nm = s?.metric?.__name__;
+      if (typeof nm === "string") names.add(nm);
+      const vals = s?.values;
+      if (firstTsMs === undefined && Array.isArray(vals) && Array.isArray(vals[0])) {
+        const t = Number((vals[0] as unknown[])[0]);
+        if (Number.isFinite(t)) firstTsMs = t * 1000;
+      }
+    }
+    const sensor = names.size === 1 ? [...names][0] : names.size > 1 ? `${names.size} series (metric discovery)` : undefined;
+    let window: string | undefined;
+    if (firstTsMs !== undefined) {
+      if (firstTsMs >= inc.startMs && firstTsMs <= inc.endMs) window = "incident";
+      else if (firstTsMs >= base.startMs && firstTsMs <= base.endMs) window = "baseline";
+      else window = "other";
+    }
+    return { sensor, window };
+  } catch {
+    return {};
   }
 }
 
-// One self-driven investigation goal covering ALL items (or, on a follow-up pass,
-// only the ones still missing an archive). The model paces itself using the runtime
+// Serialise gathered archives into the deterministic_evidence_json the synthesis
+// function reads. One entry per materialised Send, keyed by its @N ref, tagged with
+// the sensor + window so the model cannot confuse incident vs baseline.
+function buildEvidenceJson(archivesByRef: Map<string, GatheredArchive>, inc: MsWindow, base: MsWindow): string {
+  return JSON.stringify({
+    incident_window: { startMs: inc.startMs, endMs: inc.endMs },
+    baseline_window: { startMs: base.startMs, endMs: base.endMs },
+    archives: Array.from(archivesByRef.values()).map((a) => {
+      const { sensor, window } = archiveLabels(a.body, inc, base);
+      return {
+        ref: a.ref,
+        tool: a.tool,
+        sensor: sensor ?? "n/a",
+        window: window ?? "n/a",
+        query: a.query,
+        body: a.body.length > MAX_ARCHIVE_BODY_CHARS ? `${a.body.slice(0, MAX_ARCHIVE_BODY_CHARS)}…(truncated)` : a.body,
+      };
+    }),
+  });
+}
+
+// Expected Send count per tool — deterministic, derived from the TS-owned worklist
+// (incident envelope → buildGatherWorkItems). Never model output, never truncated.
+function expectedToolTally(workItems: GatherWorkItem[]): Record<string, number> {
+  return workItems.reduce<Record<string, number>>((acc, it) => {
+    acc[it.toolName] = (acc[it.toolName] ?? 0) + 1;
+    return acc;
+  }, {});
+}
+
+// One self-driven investigation goal covering ALL items. On a follow-up pass the
+// SAME full checklist is re-listed (we no longer attribute archives to items, so we
+// cannot prune the list), but the directive reframes it as a CONTINUATION: the model
+// consults session_context.archives (the runtime persists the prior pass's ledger
+// across sessions) and gathers only the gaps. It paces itself off the runtime
 // archive ledger / result_ready / duplicate signals instead of TS chopping per item.
 function buildGatherGoal(
   incident: Incident,
@@ -492,7 +528,7 @@ function buildGatherGoal(
     coordinatorGoal && coordinatorGoal.trim().length > 0 ? `Coordinator context: ${coordinatorGoal.trim()}` : undefined,
   ].filter((line): line is string => typeof line === "string");
   const directive = followup
-    ? "FOLLOW-UP PASS: only the items below are still missing an archive. Gather each now."
+    ? "CONTINUATION PASS: a previous pass was interrupted before you finished — do NOT start over. The archives you already materialised are listed under session_context.archives below; for any evidence item you already hold, read its cited @N instead of re-querying (re-issuing is rejected as a duplicate). Issue Sends ONLY for items that have no archive yet, then return null."
     : "Gather ALL evidence items listed below within THIS session.";
   const rules = [
     "Execute EXACTLY ONE Send per item, then move to the next item.",
@@ -513,6 +549,11 @@ __chat_register({
     }
     const brief = incidentBrief(incident);
     const workItems = buildGatherWorkItems(incident, req.goal);
+    // Window bounds (ms) for labelling each archive incident/baseline in the evidence JSON.
+    const incRfc = incidentWindow(incident);
+    const baseRfc = baselineWindow(incident);
+    const incMs: MsWindow = { startMs: Date.parse(incRfc.startRfc3339), endMs: Date.parse(incRfc.endRfc3339) };
+    const baseMs: MsWindow = { startMs: Date.parse(baseRfc.startRfc3339), endMs: Date.parse(baseRfc.endRfc3339) };
     const startedAtMs = Date.now();
     const SAFE_GATHER_BUDGET_MS = 460_000;
     const MIN_SYNTHESIS_MARGIN_MS = 120_000;
@@ -524,26 +565,45 @@ __chat_register({
     ctx.emit.message(`Investigating ${incident.alertName ?? "alert"} on ${incidentMachine(incident)}`);
     ctx.emit.message(`Driving evidence worklist: ${workItems.length} item(s) in one self-driven session`);
 
-    // Self-driven gather. The runtime now surfaces an archive ledger, reports
+    // Self-driven gather. The runtime surfaces an archive ledger, reports
     // status=result_ready after each one-shot Send, and suppresses duplicate Sends,
-    // so the model gathers every item in ONE session — no per-item chopping or
-    // max_steps crutch. TypeScript still owns the coverage SPEC (workItems) and
-    // verifies materialised archives against it afterwards, firing one targeted
-    // follow-up for anything still missing.
-    const completed = new Map<string, string>();
-    // Archive refs are unique materializations; track to credit each item once.
-    const materializedArchives = new Set<string>();
+    // so the model gathers every item in ONE session. We trust the model's clean
+    // finish (it returns null only when done); a follow-up fires only if the executor
+    // was cut off mid-gather. TS then extracts the materialised archive bodies from
+    // the gather steps and hands them to synthesis explicitly (deterministic_evidence_json)
+    // — synthesis never relied on a runtime transcript tag, which is empty for it.
+    const expectedTotal = workItems.length;
+    const expectedPerTool = expectedToolTally(workItems);
     const shortfalls: string[] = [];
+    // Materialised Send archives aggregated across primary + optional follow-up.
+    // Structural tally only (op + archive_ref + untruncated tool prefix); see notes
+    // on tallyMaterializedSends for why no per-item header matching is used.
+    const sendTally = { total: 0, perTool: {} as Record<string, number> };
+    const mergeTally = (t: { total: number; perTool: Record<string, number> }): void => {
+      sendTally.total += t.total;
+      for (const [tool, n] of Object.entries(t.perTool)) sendTally.perTool[tool] = (sendTally.perTool[tool] ?? 0) + n;
+    };
+    // Archive bodies fed to synthesis, deduped by @N ref across primary + follow-up.
+    const archivesByRef = new Map<string, GatheredArchive>();
     // ~3 hops/item (Send + occasional read/retry); the runtime dedups re-issues.
-    const SESSION_MAX_STEPS = Math.min(40, Math.max(8, workItems.length * 3));
+    const SESSION_MAX_STEPS = Math.min(40, Math.max(8, expectedTotal * 3));
 
-    const runGatherSession = async (items: GatherWorkItem[], maxSteps: number, label: string): Promise<boolean> => {
-      if (items.length === 0) return false;
+    type GatherOutcome = { stop: boolean; finishedClean: boolean; retryable?: boolean };
+
+    // A "session/connection closed" fatal is transient infra (e.g. the runner's
+    // MCP tool session dropped mid-gather), NOT a logic error — a FRESH session
+    // re-opens the connection, so it is worth one retry rather than surrendering.
+    const isTransientSessionError = (msg: unknown): boolean =>
+      /session (already )?closed|connection (closed|reset|refused)|transport|broken pipe|EOF/i.test(String(msg ?? ""));
+
+    const runGatherSession = async (items: GatherWorkItem[], maxSteps: number, label: string): Promise<GatherOutcome> => {
+      if (items.length === 0) return { stop: false, finishedClean: true };
       if (budgetRemainingMs() <= 0) {
         shortfalls.push(`${label}: gather budget exhausted after ${Date.now() - startedAtMs}ms`);
-        return true;
+        return { stop: true, finishedClean: false };
       }
-      const goal = buildGatherGoal(incident, req.goal, items, label !== "primary");
+      // "followup" continues from existing archives; "primary"/"retry" gather fresh.
+      const goal = buildGatherGoal(incident, req.goal, items, label === "followup");
       let envelope;
       try {
         envelope = await runGeneratedStepExecutor(
@@ -554,33 +614,61 @@ __chat_register({
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         shortfalls.push(`${label}: executor stopped: ${reason}`);
-        return reason.includes("No invocation context") || reason.includes("no active session for routing");
+        const fatal = reason.includes("No invocation context") || reason.includes("no active session for routing");
+        return { stop: fatal, finishedClean: false, retryable: isTransientSessionError(reason) };
       }
       if (envelope.outcome === "fatal") {
         shortfalls.push(`${label}: fatal: ${envelope.message}`);
-        return true;
+        return { stop: true, finishedClean: false, retryable: isTransientSessionError(envelope.message) };
       }
       if (envelope.outcome === "agent_correctable") {
         shortfalls.push(`${label}: correctable: ${truncateLine(envelope.recovery.mistake)}`);
-        return false;
+        return { stop: false, finishedClean: false };
       }
       const steps = envelope.steps as unknown[];
-      creditCoverage(steps, workItems, completed, materializedArchives);
-      ctx.emit.message(`gather ${label}: steps=${steps.length} ops=${envelopeStepSummary(steps)} coverage=${completed.size}/${workItems.length}`);
-      return false;
+      const tally = tallyMaterializedSends(steps);
+      mergeTally(tally);
+      for (const a of collectArchives(steps)) if (!archivesByRef.has(a.ref)) archivesByRef.set(a.ref, a);
+      const finishedClean = sessionFinishedClean(steps);
+      ctx.emit.message(`gather ${label}: steps=${steps.length} ops=${envelopeStepSummary(steps)} sends=${tally.total}/${items.length} finished=${finishedClean ? "clean" : "cutoff"}`);
+      return { stop: false, finishedClean };
     };
 
-    const stop = await runGatherSession(workItems, SESSION_MAX_STEPS, "primary");
+    let primary = await runGatherSession(workItems, SESSION_MAX_STEPS, "primary");
 
-    // One targeted follow-up for items still missing, if budget + synthesis margin allow.
-    const stillMissing = workItems.filter((item) => !completed.has(item.id));
-    if (!stop && stillMissing.length > 0 && budgetRemainingMs() > 0 && coordinatorRemainingMs() >= MIN_SYNTHESIS_MARGIN_MS) {
-      await runGatherSession(stillMissing, Math.min(24, Math.max(6, stillMissing.length * 3)), "followup");
+    // Transient infra stop (e.g. runner MCP tool session dropped mid-gather, returned
+    // as a "session closed" fatal) → retry ONCE in a fresh session, which re-opens the
+    // MCP connection. Without this, one dropped session yields an empty 0-archive report.
+    if (primary.stop && primary.retryable && archivesByRef.size === 0
+        && budgetRemainingMs() > 0 && coordinatorRemainingMs() >= MIN_SYNTHESIS_MARGIN_MS) {
+      ctx.emit.message("Gather hit a transient session error; retrying in a fresh session");
+      primary = await runGatherSession(workItems, SESSION_MAX_STEPS, "retry");
     }
 
-    const missing = workItems.filter((item) => !completed.has(item.id)).map((item) => item.id);
+    // Fire ONE bounded follow-up ONLY when the primary did not self-terminate —
+    // i.e. the executor was cut off at max_steps (or hit a correctable mistake)
+    // while still mid-gather, so the model never got to decide it was done.
+    //
+    // A clean finish is the model asserting it has the evidence it needs; trust it
+    // and synthesise, WHATEVER the Send count. We deliberately do NOT force a
+    // minimum count: that would second-guess a legitimate "2 Sends was enough"
+    // decision, and re-deriving "missing" items from truncated headers is the false
+    // positive that previously spawned a duplicate-Send follow-up which blew the
+    // coordinator deadline (the runtime dedups, so on a clean finish a follow-up can
+    // only re-confirm what we already hold). The Send tally below is informational
+    // only — it annotates the report, it never gates gathering.
+    if (!primary.stop && !primary.finishedClean
+        && budgetRemainingMs() > 0 && coordinatorRemainingMs() >= MIN_SYNTHESIS_MARGIN_MS) {
+      await runGatherSession(workItems, Math.min(24, Math.max(6, expectedTotal * 2)), "followup");
+    }
+
+    const toolGaps = Object.entries(expectedPerTool)
+      .map(([tool, want]) => [tool.replace("mcp/grafana/", ""), sendTally.perTool[tool] ?? 0, want] as const)
+      .filter(([, got, want]) => got < want)
+      .map(([tool, got, want]) => `${tool} ${got}/${want}`);
     const gatherNote = [
-      missing.length > 0 ? `missing: ${missing.join(", ")}` : undefined,
+      sendTally.total < expectedTotal ? `materialised ${sendTally.total}/${expectedTotal} Send archive(s)` : undefined,
+      toolGaps.length > 0 ? `under-covered: ${toolGaps.join(", ")}` : undefined,
       shortfalls.length > 0 ? `shortfalls: ${shortfalls.join("; ")}` : undefined,
     ].filter((line): line is string => typeof line === "string").join(" | ");
 
@@ -591,12 +679,12 @@ __chat_register({
       // and flag the shortfall. Only fall back to an empty report if synthesis fails.
       const deadlineNote = [
         gatherNote || undefined,
-        `Synthesised under deadline pressure: ${completed.size}/${workItems.length} archives gathered with ${coordinatorRemainingMs()}ms coordinator budget remaining.`,
+        `Synthesised under deadline pressure: ${sendTally.total}/${expectedTotal} archives gathered with ${coordinatorRemainingMs()}ms coordinator budget remaining.`,
       ].filter((line): line is string => typeof line === "string" && line.length > 0).join(" | ");
-      ctx.emit.message(`Deadline pressure; synthesising from ${completed.size}/${workItems.length} gathered archive(s)`);
+      ctx.emit.message(`Deadline pressure; synthesising from ${sendTally.total}/${expectedTotal} gathered archive(s)`);
       try {
         const partial = normalizeReport(
-          await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: "{}" }),
+          await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: buildEvidenceJson(archivesByRef, incMs, baseMs) }),
           incident,
           deadlineNote,
         );
@@ -615,18 +703,18 @@ __chat_register({
           confidence: "low",
           predictive_signal: "n/a",
           open_questions: ["Synthesis failed under deadline pressure."],
-          caveats: [`Gathered ${completed.size}/${workItems.length} archives but synthesis failed with ${coordinatorRemainingMs()}ms budget remaining: ${reason}`],
+          caveats: [`Gathered ${sendTally.total}/${expectedTotal} archives but synthesis failed with ${coordinatorRemainingMs()}ms budget remaining: ${reason}`],
         };
         return { message: JSON.stringify(deadlineReport) };
       }
     }
 
-    ctx.emit.message(`Gathered ${completed.size} evidence item(s): ${Array.from(completed.entries()).map(([id, ref]) => `${id}=${ref}`).join(", ")}`);
+    ctx.emit.message(`Gathered ${sendTally.total}/${expectedTotal} Send archive(s): ${Object.entries(sendTally.perTool).map(([tool, n]) => `${tool.replace("mcp/grafana/", "")}=${n}`).join(", ") || "none"}`);
     if (gatherNote) ctx.emit.message(`Evidence coverage incomplete; synthesising partial report: ${gatherNote}`);
-    ctx.emit.message("Synthesising evidence from materialised tool archives");
+    ctx.emit.message(`Synthesising evidence from ${archivesByRef.size} materialised tool archive(s)`);
     let report: TelemetryInvestigatorReport;
     try {
-      report = normalizeReport(await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: "{}" }), incident, gatherNote || undefined);
+      report = normalizeReport(await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: buildEvidenceJson(archivesByRef, incMs, baseMs) }), incident, gatherNote || undefined);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return { error: `synthesis failed: ${reason}` };
