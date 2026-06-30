@@ -79,8 +79,8 @@ function DecideInvestigationAction(
     input. Keep `@N` archive reads when needed; they are evidence ops. Do not
     claim one-hop completion: tool Send(s) are followed by normal reply.
 
-    If delegated goal contains "SINGLE WORK ITEM MODE", execute exactly the named
-    tool/input and materialise the archive. Do not choose another query.
+    The delegated goal lists evidence items with exact tool inputs. Execute each as
+    a single Send using its exact input; do not invent, alter, or repeat queries.
 
     Evidence order:
     1. Discover available SCADA metric names with Prometheus:
@@ -125,9 +125,16 @@ function DecideInvestigationAction(
 
     Host runtime state:
     - status: {{ session_context.status }}
+      (result_ready = your last one-shot Send completed and its @N archive is stored;
+       read it or move on — do NOT re-Send the same input. duplicate = an identical
+       Send was rejected; read the cited archive instead of re-issuing.)
     - last_step_op: {{ session_context.last_step_op }}
     - last_archive_ref: {{ session_context.last_archive_ref }}
     - last_output_header: {{ session_context.last_output_header }}
+    {% if session_context.archives %}
+    Archives already materialized this session (consult before each Send; never re-issue an identical query):
+    {% for a in session_context.archives %}    - {{ a.ref }} · {{ a.header }}
+    {% endfor %}{% endif %}
 
     Output one JSON object matching narrowed return type, or literal `null`. No prose.
 

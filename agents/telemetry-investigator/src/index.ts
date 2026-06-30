@@ -145,7 +145,10 @@ type GatherWorkItem = {
   toolName: "mcp/grafana/query_prometheus" | "mcp/grafana/query_loki_logs" | "mcp/grafana/get_annotations";
   signature: string;
   pageReadLimit: number;
-  goal: string;
+  // Compact exact-input block for ONE Send. buildGatherGoal lists every item's
+  // inputSpec in a single self-driven goal; the old per-item "single work item"
+  // framing is gone now that the runtime self-paces via the archive ledger.
+  inputSpec: string;
 };
 
 function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): GatherWorkItem[] {
@@ -155,29 +158,20 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
   const machineTag = `machine=${machine}`;
   const ann = annotationWindows(incident);
   const mesLogql = `{service="${MES_SERVICE}", log_kind="mes"} | json`;
-  const common = [
-    `Incident: ${incident.alertName ?? "GrafanaAlert"} on ${machine}.`,
-    `INCIDENT window: ${inc.startRfc3339} … ${inc.endRfc3339}`,
-    `BASELINE window: ${base.startRfc3339} … ${base.endRfc3339}`,
-    coordinatorGoal && coordinatorGoal.trim().length > 0 ? `Coordinator context: ${coordinatorGoal.trim()}` : undefined,
-  ].filter((line): line is string => typeof line === "string");
 
   const prometheusGoal = (id: string, expr: string, startTime: string, endTime: string, windowName: string): GatherWorkItem => ({
     id,
     toolName: "mcp/grafana/query_prometheus",
     signature: `prometheus|${expr}|${startTime}|${endTime}|15`,
     pageReadLimit: METRIC_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE Prometheus Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Loki or annotations.",
-      `Send mcp/grafana/query_prometheus with this exact input (one Send only, no re-issue):`,
+    inputSpec: [
+      `${id} — ${windowName} via mcp/grafana/query_prometheus:`,
       `- datasourceUid: prometheus`,
       `- expr: ${expr}`,
       `- queryType: range`,
       `- startTime: ${startTime}`,
       `- endTime: ${endTime}`,
       `- stepSeconds: 15`,
-      `Purpose: ${windowName} Prometheus evidence for ${id}.`,
     ].join("\n"),
   });
 
@@ -206,10 +200,8 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     toolName: "mcp/grafana/query_loki_logs",
     signature: `loki|${mesLogql}|${inc.startRfc3339}|${inc.endRfc3339}|10|backward`,
     pageReadLimit: LOG_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE Loki Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Prometheus or annotations.",
-      `Send mcp/grafana/query_loki_logs with this exact input (one Send only, no re-issue):`,
+    inputSpec: [
+      `mes:loki:incident — incident-window MES logs via mcp/grafana/query_loki_logs:`,
       `- datasourceUid: loki`,
       `- logql: ${mesLogql}`,
       `- queryType: range`,
@@ -217,7 +209,6 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
       `- endRfc3339: ${inc.endRfc3339}`,
       `- limit: 10`,
       `- direction: backward`,
-      "Purpose: incident-window MES log evidence.",
     ].join("\n"),
   });
 
@@ -226,16 +217,13 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     toolName: "mcp/grafana/get_annotations",
     signature: `annotations|kind=cmms,${machineTag}|${ann.cmmsFromMs}|${ann.cmmsToMs}|20`,
     pageReadLimit: LOG_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE annotations Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Prometheus or Loki.",
-      `Send mcp/grafana/get_annotations with this exact input (one Send only, no re-issue):`,
+    inputSpec: [
+      `annotations:cmms — maintenance/CMMS asset history via mcp/grafana/get_annotations:`,
       `- tags: kind=cmms, ${machineTag}`,
       `- from: ${ann.cmmsFromMs}`,
       `- to: ${ann.cmmsToMs}`,
       `- limit: 20`,
       `- matchAny: false`,
-      "Purpose: maintenance/CMMS asset history.",
     ].join("\n"),
   });
 
@@ -244,16 +232,13 @@ function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): Gat
     toolName: "mcp/grafana/get_annotations",
     signature: `annotations|agentium-demo,${machineTag}|${ann.incidentFromMs}|${ann.incidentToMs}|20`,
     pageReadLimit: LOG_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE annotations Send for this item, then stop. The result is auto-captured as an @N archive that synthesis will read — do NOT read it back and do NOT re-issue the query. Do not choose Prometheus or Loki.",
-      `Send mcp/grafana/get_annotations with this exact input (one Send only, no re-issue):`,
+    inputSpec: [
+      `annotations:incident-window — incident/window annotations (incident=<id> tag if present) via mcp/grafana/get_annotations:`,
       `- tags: agentium-demo, ${machineTag}`,
       `- from: ${ann.incidentFromMs}`,
       `- to: ${ann.incidentToMs}`,
       `- limit: 20`,
       `- matchAny: false`,
-      "Purpose: incident/window annotation evidence, including incident=<id> tag if present.",
     ].join("\n"),
   });
 
@@ -453,6 +438,72 @@ function normalizeReport(
   return next;
 }
 
+// --- Self-driven gather support -------------------------------------------------
+
+// Does a materialised Send header identify this work item? Headers truncate long
+// exprs, so match on tool + a short stable token (+ endTime for Prometheus, so
+// incident and baseline windows of the same sensor are not confused).
+function archiveMatchesItem(header: string, item: GatherWorkItem): boolean {
+  if (!header.includes(`${item.toolName}:Send(`)) return false;
+  if (item.toolName === "mcp/grafana/query_prometheus") {
+    const sig = expectedPrometheusSignals(item);
+    if (!sig) return false;
+    return header.includes(`endTime="${sig.endTime}"`) && header.includes(sig.metric.trim());
+  }
+  if (item.toolName === "mcp/grafana/query_loki_logs") return true; // single Loki item
+  // get_annotations: cmms vs incident-window differ by their leading tag token.
+  const tagToken = item.signature.split("|")[1]?.split(",")[0];
+  return tagToken ? header.includes(tagToken) : true;
+}
+
+// Credit each expected work item against the materialised Send archives in this
+// session's steps. No PageRead is required — synthesis reads @N from the transcript.
+function creditCoverage(
+  steps: unknown[],
+  workItems: GatherWorkItem[],
+  completed: Map<string, string>,
+  materializedArchives: Set<string>,
+): void {
+  for (const step of steps) {
+    const ref = archiveRefFromStep(step);
+    const header = outputHeader(step);
+    if (!ref || !header || !header.includes(":Send(") || materializedArchives.has(ref)) continue;
+    materializedArchives.add(ref);
+    const item = workItems.find((it) => !completed.has(it.id) && archiveMatchesItem(header, it));
+    if (item) completed.set(item.id, ref);
+  }
+}
+
+// One self-driven investigation goal covering ALL items (or, on a follow-up pass,
+// only the ones still missing an archive). The model paces itself using the runtime
+// archive ledger / result_ready / duplicate signals instead of TS chopping per item.
+function buildGatherGoal(
+  incident: Incident,
+  coordinatorGoal: string | undefined,
+  items: GatherWorkItem[],
+  followup: boolean,
+): string {
+  const inc = incidentWindow(incident);
+  const base = baselineWindow(incident);
+  const header = [
+    `Incident: ${incident.alertName ?? "GrafanaAlert"} on ${incidentMachine(incident)}.`,
+    `INCIDENT window: ${inc.startRfc3339} … ${inc.endRfc3339}`,
+    `BASELINE window: ${base.startRfc3339} … ${base.endRfc3339}`,
+    coordinatorGoal && coordinatorGoal.trim().length > 0 ? `Coordinator context: ${coordinatorGoal.trim()}` : undefined,
+  ].filter((line): line is string => typeof line === "string");
+  const directive = followup
+    ? "FOLLOW-UP PASS: only the items below are still missing an archive. Gather each now."
+    : "Gather ALL evidence items listed below within THIS session.";
+  const rules = [
+    "Execute EXACTLY ONE Send per item, then move to the next item.",
+    `Each Send is auto-captured as an @N archive; when session_context.status is "result_ready" your last Send is stored — do NOT read it back unless you need specific values for later reasoning.`,
+    `NEVER re-issue an identical Send. Consult session_context.archives for what you already hold; if the runtime returns status "duplicate" it already has that archive — read the cited @N instead of re-querying.`,
+    "Return null only once every item below has a materialised archive (or a repeated tool error makes one impossible — then stop with what you have).",
+  ];
+  const checklist = items.map((it, i) => `${i + 1}. ${it.inputSpec}`).join("\n\n");
+  return [...header, "", directive, ...rules, "", "EVIDENCE ITEMS:", checklist].join("\n");
+}
+
 __chat_register({
   run: async (ctx: RunContext): Promise<SessionResult> => {
     const req = parseRequest(ctx.text ?? "");
@@ -471,122 +522,60 @@ __chat_register({
     const coordinatorRemainingMs = (): number => COORDINATOR_A2A_DEADLINE_MS - (Date.now() - startedAtMs);
 
     ctx.emit.message(`Investigating ${incident.alertName ?? "alert"} on ${incidentMachine(incident)}`);
-    ctx.emit.message(`Driving evidence worklist: ${workItems.length} tool call(s)`);
+    ctx.emit.message(`Driving evidence worklist: ${workItems.length} item(s) in one self-driven session`);
 
-    // Drive generated step-executor once per work item. TypeScript owns coverage;
-    // LLM owns tool Send/read choice so every archive remains visible for citations.
-    // Cap at 2 hops/item (one Send + at most one read). A Send auto-materialises its
-    // result inline as an @N archive that synthesis can read, so extra hops only let
-    // the model re-issue the same query (observed 7+ redundant Sends/item — e.g. the
-    // temperature query 36x), which blew the coordinator deadline. Until the runtime
-    // surfaces the full archive ledger and dedups identical Sends, we bound it here.
-    const PER_ITEM_MAX_STEPS = 2;
-    // No blanket retry: runtime envelope parsing is now aligned with real hop
-    // results, so false coverage misses must not double gather runtime into the
-    // coordinator's 600s A2A deadline.
-    const MAX_ATTEMPTS_PER_ITEM = 1;
+    // Self-driven gather. The runtime now surfaces an archive ledger, reports
+    // status=result_ready after each one-shot Send, and suppresses duplicate Sends,
+    // so the model gathers every item in ONE session — no per-item chopping or
+    // max_steps crutch. TypeScript still owns the coverage SPEC (workItems) and
+    // verifies materialised archives against it afterwards, firing one targeted
+    // follow-up for anything still missing.
     const completed = new Map<string, string>();
-    const seenSignatures = new Set<string>();
-    // Archive refs are unique materializations. Header-based dedup is best-effort only.
+    // Archive refs are unique materializations; track to credit each item once.
     const materializedArchives = new Set<string>();
     const shortfalls: string[] = [];
-    let stopGather = false;
+    // ~3 hops/item (Send + occasional read/retry); the runtime dedups re-issues.
+    const SESSION_MAX_STEPS = Math.min(40, Math.max(8, workItems.length * 3));
 
-    for (const item of workItems) {
+    const runGatherSession = async (items: GatherWorkItem[], maxSteps: number, label: string): Promise<boolean> => {
+      if (items.length === 0) return false;
       if (budgetRemainingMs() <= 0) {
-        shortfalls.push(`${item.id}: stopped before executor call; gather budget exhausted after ${Date.now() - startedAtMs}ms`);
-        stopGather = true;
-        break;
+        shortfalls.push(`${label}: gather budget exhausted after ${Date.now() - startedAtMs}ms`);
+        return true;
       }
-      if (seenSignatures.has(item.signature)) {
-        shortfalls.push(`${item.id}: duplicate planned signature ${item.signature}`);
-        continue;
-      }
-      seenSignatures.add(item.signature);
-
-      let succeeded = false;
-      let fatal = false;
-      let lastShortfall: string | undefined;
-
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS_PER_ITEM && !succeeded; attempt += 1) {
-        if (budgetRemainingMs() <= 0) {
-          lastShortfall = `${item.id}: stopped before executor call; gather budget exhausted after ${Date.now() - startedAtMs}ms`;
-          stopGather = true;
-          break;
-        }
-        const goal = item.goal;
-
-        let envelope;
-        try {
-          envelope = await runGeneratedStepExecutor(
-            "DecideInvestigationAction",
-            { incident_brief: brief, investigation_goal: goal },
-            { max_steps: PER_ITEM_MAX_STEPS },
-          );
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          lastShortfall = `${item.id}: executor stopped: ${reason}`;
-          if (reason.includes("No invocation context") || reason.includes("no active session for routing")) {
-            stopGather = true;
-          }
-          fatal = true;
-          break;
-        }
-
-        if (envelope.outcome === "fatal") {
-          lastShortfall = `${item.id}: fatal: ${envelope.message}`;
-          fatal = true;
-          break;
-        }
-        if (envelope.outcome === "agent_correctable") {
-          lastShortfall = `${item.id}: correctable: ${truncateLine(envelope.recovery.mistake)}`;
-          ctx.emit.message(`gather ${item.id} attempt=${attempt}/${MAX_ATTEMPTS_PER_ITEM}: outcome=agent_correctable coverage=${completed.size}/${workItems.length}`);
-          continue;
-        }
-
-        const steps = envelope.steps as unknown[];
-        const archiveRef = envelopeArchiveRef(envelope);
-        const stepSummary = envelopeStepSummary(steps);
-        const actualTool = envelopeToolName(steps) ?? "n/a";
-        const hasRead = envelopeHasPageRead(steps, archiveRef);
-        const expected = envelopeLooksLikeExpectedWork(steps, item);
-        const actualSig = reconstructSignature(steps) ?? "n/a";
-        const duplicate = archiveRef !== undefined && materializedArchives.has(archiveRef);
-        const headers = steps.map(outputHeader).filter((header): header is string => typeof header === "string");
-        console.log(`gather ${item.id} audit headers=${JSON.stringify(headers)} expected_sig=${item.signature} actual_sig=${actualSig}`);
-        ctx.emit.message(
-          `gather ${item.id} attempt=${attempt}/${MAX_ATTEMPTS_PER_ITEM}: tool=${actualTool} steps=${steps.length} ops=${stepSummary} archive=${archiveRef ?? "n/a"} read=${hasRead ? "y" : "n"} expected=${expected ? "y" : "n"} dup=${duplicate ? "y" : "n"} coverage=${completed.size}/${workItems.length}`,
+      const goal = buildGatherGoal(incident, req.goal, items, label !== "primary");
+      let envelope;
+      try {
+        envelope = await runGeneratedStepExecutor(
+          "DecideInvestigationAction",
+          { incident_brief: brief, investigation_goal: goal },
+          { max_steps: maxSteps },
         );
-
-        if (!archiveRef) {
-          lastShortfall = `${item.id}: no archive ref materialised`;
-          continue;
-        }
-        // No PageRead requirement to credit coverage: the Send already captured the
-        // result inline in @${archiveRef}, and AnalyzeTelemetryEvidence reads @N
-        // archives straight from the transcript. Requiring an explicit read here was
-        // busywork the model often skipped (burning hops re-Sending instead). hasRead
-        // is kept above only for the audit emit.
-        if (!expected) {
-          lastShortfall = `${item.id}: executor ran unexpected tool/input; archive=${archiveRef}; tool=${actualTool}; ops=${stepSummary}`;
-          continue;
-        }
-        if (duplicate) {
-          lastShortfall = `${item.id}: duplicate materialised signature ${actualSig}`;
-          continue;
-        }
-
-        completed.set(item.id, archiveRef);
-        materializedArchives.add(archiveRef);
-        succeeded = true;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        shortfalls.push(`${label}: executor stopped: ${reason}`);
+        return reason.includes("No invocation context") || reason.includes("no active session for routing");
       }
+      if (envelope.outcome === "fatal") {
+        shortfalls.push(`${label}: fatal: ${envelope.message}`);
+        return true;
+      }
+      if (envelope.outcome === "agent_correctable") {
+        shortfalls.push(`${label}: correctable: ${truncateLine(envelope.recovery.mistake)}`);
+        return false;
+      }
+      const steps = envelope.steps as unknown[];
+      creditCoverage(steps, workItems, completed, materializedArchives);
+      ctx.emit.message(`gather ${label}: steps=${steps.length} ops=${envelopeStepSummary(steps)} coverage=${completed.size}/${workItems.length}`);
+      return false;
+    };
 
-      if (!succeeded && lastShortfall) {
-        shortfalls.push(lastShortfall);
-      }
-      if (fatal || stopGather) {
-        break;
-      }
+    const stop = await runGatherSession(workItems, SESSION_MAX_STEPS, "primary");
+
+    // One targeted follow-up for items still missing, if budget + synthesis margin allow.
+    const stillMissing = workItems.filter((item) => !completed.has(item.id));
+    if (!stop && stillMissing.length > 0 && budgetRemainingMs() > 0 && coordinatorRemainingMs() >= MIN_SYNTHESIS_MARGIN_MS) {
+      await runGatherSession(stillMissing, Math.min(24, Math.max(6, stillMissing.length * 3)), "followup");
     }
 
     const missing = workItems.filter((item) => !completed.has(item.id)).map((item) => item.id);
