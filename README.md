@@ -99,10 +99,62 @@ Grafana MCP runs in cluster runner image (`/usr/local/bin/mcp-grafana`) and Helm
 | Workspace overview | `just status` |
 | Follow runner logs | `just runner-logs` |
 | Rebuild images + restart | `just reload k3d` |
+| Rebuild runner from a branch | see [Rebuilding the runner from agentium-os source](#rebuilding-the-runner-from-agentium-os-source) |
 | Inject fault | `just inject` |
 | Push agent edits from laptop | `just deploy-agents` |
 
 Equivalent shell entrypoint: `./demo.sh install|inject|reset|e2e`.
+
+## Rebuilding the runner from agentium-os source
+
+By default `just build-runner` builds in **release mode** — it pulls the prebuilt
+agentium-os binary pinned by `AGENTIUM_OS_VERSION` (default `v0.1.2`). To run a
+specific agentium-os branch or commit instead, use **source mode**, which clones
+and compiles `AGENTIUM_OS_REF` inside the image build.
+
+| Env var | Default | Effect |
+|---------|---------|--------|
+| `RUNNER_BUILD_MODE` | `release` | `source` clones + compiles agentium-os instead of using a released binary |
+| `AGENTIUM_OS_REF` | `main` | branch/tag to build (source mode only) |
+| `AGENTIUM_OS_REPO` | `…/agentium-os.git` | repo to clone (source mode only) |
+| `AGENTIUM_OS_VERSION` | `v0.1.2` | released binary version (release mode only) |
+| `BUILD_RUNNER_IMAGE` | `0` | `1` makes `build-images` / `reload` actually build the runner |
+| `DOCKER_NO_CACHE` | `0` | `1` forces a fresh clone + recompile (source mode only) |
+
+**Why `DOCKER_NO_CACHE`:** Docker caches the `git clone` layer on the command string,
+not the branch HEAD — so without it a rebuild silently reuses whatever commit was
+cloned first, and new pushes to the branch are invisible. Set `DOCKER_NO_CACHE=1` to
+re-clone and recompile from the current branch HEAD (base/apt layers stay cached).
+
+### Example — build + deploy the runner from `main`
+
+Build the image only (verify the branch compiles; no cluster changes):
+
+```bash
+DOCKER_NO_CACHE=1 RUNNER_BUILD_MODE=source AGENTIUM_OS_REF=main \
+just build-runner
+```
+
+Build from `main`, import into the running cluster, and restart the runner +
+services in one step:
+
+```bash
+DOCKER_NO_CACHE=1 BUILD_RUNNER_IMAGE=1 RUNNER_BUILD_MODE=source \
+AGENTIUM_OS_REF=main just reload
+```
+
+`just reload` re-clones + recompiles, imports the image into the current `agentium`
+cluster, restarts `agentium-runner` + `stepper-sim` + `fault-injector`, and repacks
+the agents — no cluster recreate. Plain `just up` / `just reload` stay cached and fast
+for the common case (no runner change). Swap `AGENTIUM_OS_REF=main` for any branch
+(e.g. a feature branch) to test it.
+
+The cargo compile takes several minutes and pegs CPU with `rustc` — that's normal, not
+a hang. Watch from another shell:
+
+```bash
+watch -n5 'ps -eo etime,pcpu,comm | grep -E "rustc|cargo"'
+```
 
 ## Local agent iteration
 
