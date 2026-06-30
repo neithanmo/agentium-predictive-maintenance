@@ -36,8 +36,8 @@ class MesLogSample {
 }
 
 class MaintenanceRecord {
-  date string @description("Service/incident date from the CMMS annotation, e.g. \"2026-01-12\". Use \"n/a\" if absent.")
-  component string @description("Component named in the annotation, e.g. \"coolant pump\".")
+  date string @description("Service/incident date from the CMMS annotation, formatted YYYY-MM-DD. Copy from the annotation; use \"n/a\" if absent.")
+  component string @description("Component named in the annotation. Copy the component string from the annotation text — do not guess.")
   note string @description("Short maintenance note copied/condensed from the annotation text.")
 }
 
@@ -51,7 +51,7 @@ class TelemetryInvestigatorReport {
   maintenance_history MaintenanceRecord[] @description("Maintenance/service records from CMMS annotations. Empty array allowed.")
   likely_cause string @description("One concrete sentence naming the ROOT sensor + mechanism, grounded in transcript evidence. Must NOT merely restate the alerting (symptom) metric.")
   confidence string @description("high | medium | low | unknown.")
-  predictive_signal string @description("Trend + rough time-to-threshold if uncorrected, e.g. \"coolant flow falling ~3 L/min per 10 min; chamber hits 95 °C hard limit in ~25 min\". Use \"n/a\" when not derivable.")
+  predictive_signal string @description("Trend + rough time-to-threshold if uncorrected, in the shape \"<sensor> <falling|rising> ~<rate>/<interval>; <metric> hits <limit> in ~<time>\". Derive EVERY number from the archives — never copy these bracket placeholders or any example figure. Use \"n/a\" when not derivable.")
   open_questions string[] @description("1–3 imperative operator next actions grounded in evidence. Start each with a verb (e.g. \"Inspect coolant pump for blockage.\", \"Replace coolant filter.\"). These are ACTIONS, never questions — do not phrase as \"What is…?\" or \"Has there been…?\".")
   caveats string[] @description("Caveats about evidence sources.")
 }
@@ -147,6 +147,10 @@ function DecideInvestigationAction(
 /// Terminal synthesis. Reads materialised tool archives passed explicitly in
 /// `deterministic_evidence_json` (TS extracts them from the gather steps). No tool
 /// calls here.
+///
+/// This is a PLAIN (non-step-executor) BAML call. The runner resolves a plain
+/// call's model from the client declared in the function body below, so we pin it
+/// to DefaultClient (x-ai/grok-4.3) — never the host default (which is gpt-4o-mini).
 function AnalyzeTelemetryEvidence(
   incident_json: string,
   deterministic_evidence_json: string,

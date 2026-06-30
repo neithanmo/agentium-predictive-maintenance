@@ -438,9 +438,23 @@ function collectArchives(steps: unknown[]): GatheredArchive[] {
   return out;
 }
 
-// Per-archive body cap — keeps the synthesis prompt bounded. Incident/baseline range
-// queries are ~20 points each (small); this only guards against a pathological blob.
-const MAX_ARCHIVE_BODY_CHARS = 8000;
+// Per-archive body cap — keeps the synthesis prompt bounded. Sized to hold the
+// largest real archive whole: prometheus sensor windows are ~1-3KB, but the MES
+// (Loki) and metric-discovery archives run ~9-10KB. The previous 8KB cap sliced
+// those mid-JSON, producing a mangled blob that weak models dropped (→ "No MES
+// evidence"). 32KB keeps every real archive intact; the cap now only guards a
+// pathological blob, and even then it trims on a record boundary (see clampArchiveBody).
+const MAX_ARCHIVE_BODY_CHARS = 32_000;
+
+// Clamp an over-cap archive body WITHOUT cutting mid-token: trim back to the last
+// record/array/line boundary before the cap so the kept prefix stays parseable.
+function clampArchiveBody(body: string): string {
+  if (body.length <= MAX_ARCHIVE_BODY_CHARS) return body;
+  const head = body.slice(0, MAX_ARCHIVE_BODY_CHARS);
+  const boundary = Math.max(head.lastIndexOf("},"), head.lastIndexOf("}]"), head.lastIndexOf("\n"));
+  const kept = boundary > 0 ? head.slice(0, boundary + 1) : head;
+  return `${kept} …(${body.length - kept.length} more chars truncated)`;
+}
 
 type MsWindow = { startMs: number; endMs: number };
 
@@ -492,7 +506,7 @@ function buildEvidenceJson(archivesByRef: Map<string, GatheredArchive>, inc: MsW
         sensor: sensor ?? "n/a",
         window: window ?? "n/a",
         query: a.query,
-        body: a.body.length > MAX_ARCHIVE_BODY_CHARS ? `${a.body.slice(0, MAX_ARCHIVE_BODY_CHARS)}…(truncated)` : a.body,
+        body: clampArchiveBody(a.body),
       };
     }),
   });
