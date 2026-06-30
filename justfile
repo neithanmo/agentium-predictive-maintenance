@@ -91,8 +91,16 @@ build-runner runner_image=default_runner_image mode=runner_build_mode:
           .
         ;;
       source)
+        # DOCKER_NO_CACHE=1 forces a fresh clone + recompile of AGENTIUM_OS_REF.
+        # Docker caches the `git clone` layer on the command string, not the branch
+        # HEAD, so without this it silently reuses whatever commit was cloned first
+        # and new pushes to the branch are invisible. Source mode only — release mode
+        # pins a versioned binary, so its cache is always correct.
+        nocache=()
+        [[ "${DOCKER_NO_CACHE:-0}" == "1" ]] && nocache=(--no-cache-filter web-builder --no-cache-filter builder)
         docker build -t '{{runner_image}}' \
           -f Dockerfile.runner-demo.source \
+          "${nocache[@]}" \
           --build-arg AGENTIUM_OS_REPO='{{agentium_os_repo}}' \
           --build-arg AGENTIUM_OS_REF='{{agentium_os_ref}}' \
           --build-arg MCP_GRAFANA_VERSION='{{mcp_grafana_version}}' \
