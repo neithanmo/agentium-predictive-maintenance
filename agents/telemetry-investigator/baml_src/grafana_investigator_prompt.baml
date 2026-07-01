@@ -26,7 +26,7 @@ class TelemetryFinding {
   baseline string @description("Representative pre-incident value, copied from the BASELINE-window archive for this sensor, with unit (e.g. \"<value> °C\", \"<value> L/min\"). Use \"n/a\" when not derivable from the baseline-window archive. Do NOT invent a number.")
   incident_peak string @description("Peak/representative value over the INCIDENT-window archive for this sensor, with unit (e.g. \"<value> °C\", \"<value> L/min\"). Use \"n/a\" when not derivable. Do NOT invent a number.")
   delta_summary string @description("One short sentence comparing incident vs baseline (magnitude + direction).")
-  trend string @description("rising | plateau | recovering | flat — the within-incident trajectory.")
+  trend string @description("rising | falling | flat. Host-owned — do not populate.")
   role string @description("root | symptom | correlated | normal. The alerting sensor that is merely high is the symptom; the off-band non-alerting sensor that explains it is the root.")
 }
 
@@ -46,7 +46,7 @@ class TelemetryInvestigatorReport {
   alert_name string
   status string @description("firing | resolved | unknown.")
   incident_id string @description("Incident id echoed from a CMMS/window annotation tag (incident=...) when present, else \"n/a\".")
-  metrics TelemetryFinding[] @description("One row per SCADA sensor (temperature_celsius, vibration_mm_s, pressure_kpa, coolant_flow_lpm). Use \"n/a\" fields rather than dropping rows.")
+  metrics TelemetryFinding[] @description("SCADA sensor table. LEAVE EMPTY ([]) — the host builds this deterministically from the raw Prometheus archives and discards whatever you put here.")
   mes_samples MesLogSample[] @description("Up to 5 representative MES log lines. Empty array allowed.")
   maintenance_history MaintenanceRecord[] @description("Maintenance/service records from CMMS annotations. Empty array allowed.")
   likely_cause string @description("One concrete sentence naming the ROOT sensor + mechanism, grounded in transcript evidence. Must NOT merely restate the alerting (symptom) metric.")
@@ -175,14 +175,11 @@ function AnalyzeTelemetryEvidence(
     value, emit "n/a". Never invent a number or copy the schema's example placeholders.
 
     Required behaviour:
-    1. Emit one `metrics` row per SCADA sensor: temperature_celsius,
-       vibration_mm_s, pressure_kpa, coolant_flow_lpm. For each sensor:
-       - `baseline` = representative value from the archive with `window: "baseline"`.
-       - `incident_peak` = representative value from the archive with `window: "incident"`.
-       Match archives to sensors by the `sensor` label. Do NOT swap windows. Cite each
-       value with its archive `ref`. Set role: root | symptom | correlated | normal.
-       Alerting high sensor is symptom; the off-band sensor that explains it (e.g.
-       coolant flow below baseline) is root. Use "n/a" for missing values, never drop rows.
+    1. `metrics`: return an empty array []. The SCADA sensor table (baseline,
+       incident_peak, trend, role per sensor) is built deterministically by the host
+       from the raw Prometheus archives — anything you put here is discarded. You MUST
+       still READ the SCADA archives (temperature, vibration, pressure, coolant flow;
+       incident vs baseline) to ground `likely_cause` and `predictive_signal` below.
     2. `mes_samples`: [] unless visible `mcp/grafana/query_loki_logs` archive has
        line bodies. Copy 2–5 lines verbatim and cite each in `why`.
     3. `maintenance_history`: only from visible `mcp/grafana/get_annotations`

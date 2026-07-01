@@ -1,5 +1,5 @@
 /// <reference path="./baml-runtime.d.ts" />
-import type { TelemetryInvestigatorReport, RunContext, SessionResult } from "./baml-runtime";
+import type { TelemetryInvestigatorReport, TelemetryFinding, RunContext, SessionResult } from "./baml-runtime";
 
 // Telemetry (SCADA) investigator.
 //
@@ -336,9 +336,166 @@ function envelopeStepSummary(steps: unknown[]): string {
   return ops.length > 0 ? ops.join("→") : "n/a";
 }
 
+// --- Deterministic SCADA table -------------------------------------------------
+//
+// The metrics[] table is FACT, not interpretation: every value comes straight from
+// the Prometheus archives TS already gathered. We build it in TS instead of asking
+// the model to transcribe it, because synthesis is non-deterministic about the table
+// — grok has emitted metrics:[] while correctly citing the same numbers in prose (an
+// empty "No SCADA sensor evidence" report over archives it had read). TS-owned means
+// the table always mirrors the archives, is never dropped, and never carries a wrong
+// trend direction. The model keeps the interpretive prose (likely_cause, actions).
+
+type ScadaSensorSpec = { name: string; metric: string; unit: string };
+const SCADA_SENSORS: ScadaSensorSpec[] = [
+  { name: "temperature_celsius", metric: "scada_chamber_temperature_celsius", unit: "°C" },
+  { name: "vibration_mm_s", metric: "scada_vibration_velocity_mm_s", unit: "mm/s" },
+  { name: "pressure_kpa", metric: "scada_chamber_pressure_kpa", unit: "kPa" },
+  { name: "coolant_flow_lpm", metric: "scada_coolant_flow_lpm", unit: "L/min" },
+];
+
+// Deviation bands, relative to baseline. Root = the non-alerting sensor most off-band
+// once it clears ROOT_REL; CORR_REL sorts the rest into correlated vs normal; TREND_REL
+// is the flat deadband so sub-noise wiggle does not read as a move.
+const ROOT_REL = 0.08;
+const CORR_REL = 0.05;
+const TREND_REL = 0.03;
+
+// The sensor the alert fired on = the symptom candidate, from the alert name.
+function alertingSensorName(incident: Incident): string {
+  const alert = (incident.alertName ?? "").toLowerCase();
+  if (alert.includes("vibration")) return "vibration_mm_s";
+  if (alert.includes("pressure")) return "pressure_kpa";
+  return "temperature_celsius"; // thermal demo default (HighChamberTemperature)
+}
+
+function average(xs: number[]): number {
+  return xs.reduce((sum, x) => sum + x, 0) / xs.length;
+}
+
+// Numeric samples + window for ONE Prometheus archive. Metric-discovery (multi-series)
+// and non-Prometheus bodies (Loki/annotations) yield no single metric → skipped.
+function parseSensorArchive(body: string, inc: MsWindow, base: MsWindow): { metric?: string; window?: string; values: number[] } {
+  try {
+    const parsed = JSON.parse(body) as { data?: Array<{ metric?: { __name__?: unknown }; values?: unknown }> };
+    const series = Array.isArray(parsed?.data) ? parsed.data : [];
+    const names = new Set<string>();
+    const values: number[] = [];
+    let firstTsMs: number | undefined;
+    for (const s of series) {
+      const nm = s?.metric?.__name__;
+      if (typeof nm === "string") names.add(nm);
+      const vals = s?.values;
+      if (!Array.isArray(vals)) continue;
+      for (const pair of vals) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        if (firstTsMs === undefined) {
+          const t = Number(pair[0]);
+          if (Number.isFinite(t)) firstTsMs = t * 1000;
+        }
+        const v = Number(pair[1]);
+        if (Number.isFinite(v)) values.push(v);
+      }
+    }
+    const metric = names.size === 1 ? [...names][0] : undefined;
+    let window: string | undefined;
+    if (firstTsMs !== undefined) {
+      if (firstTsMs >= inc.startMs && firstTsMs <= inc.endMs) window = "incident";
+      else if (firstTsMs >= base.startMs && firstTsMs <= base.endMs) window = "baseline";
+      else window = "other";
+    }
+    return { metric, window, values };
+  } catch {
+    return { values: [] };
+  }
+}
+
+// Build the SCADA table deterministically from the gathered Prometheus archives.
+// baseline = mean of baseline-window samples; incident_peak = the incident-window
+// extreme FURTHEST from baseline (peak for a rise, trough for a drop); trend + role
+// derive from the relative deviation. Only sensors with archive data get a row — an
+// empty result honestly means no SCADA archives were gathered, never a model whim.
+function buildDeterministicMetrics(
+  archivesByRef: Map<string, GatheredArchive>,
+  inc: MsWindow,
+  base: MsWindow,
+  incident: Incident,
+): TelemetryFinding[] {
+  type Agg = { baseline: number[]; incident: number[] };
+  const bySensor = new Map<string, Agg>();
+  for (const archive of archivesByRef.values()) {
+    const { metric, window, values } = parseSensorArchive(archive.body, inc, base);
+    if (!metric || values.length === 0) continue;
+    const spec = SCADA_SENSORS.find((s) => s.metric === metric);
+    if (!spec || (window !== "incident" && window !== "baseline")) continue;
+    const agg = bySensor.get(spec.name) ?? { baseline: [], incident: [] };
+    if (window === "incident") agg.incident.push(...values);
+    else agg.baseline.push(...values);
+    bySensor.set(spec.name, agg);
+  }
+
+  const machine = incidentMachine(incident);
+  const alerting = alertingSensorName(incident);
+
+  // Representative values + relative deviation per sensor that has data.
+  const computed = SCADA_SENSORS.map((spec) => {
+    const agg = bySensor.get(spec.name);
+    if (!agg) return undefined;
+    const baselineVal = agg.baseline.length ? average(agg.baseline) : undefined;
+    let incidentVal: number | undefined;
+    if (agg.incident.length) {
+      const lo = Math.min(...agg.incident);
+      const hi = Math.max(...agg.incident);
+      incidentVal = baselineVal === undefined
+        ? hi
+        : Math.abs(hi - baselineVal) >= Math.abs(lo - baselineVal) ? hi : lo;
+    }
+    const rel = baselineVal !== undefined && incidentVal !== undefined && baselineVal !== 0
+      ? (incidentVal - baselineVal) / Math.abs(baselineVal)
+      : undefined;
+    return { spec, baselineVal, incidentVal, rel };
+  }).filter((r): r is { spec: ScadaSensorSpec; baselineVal: number | undefined; incidentVal: number | undefined; rel: number | undefined } => r !== undefined);
+
+  if (computed.length === 0) return [];
+
+  // Root = the most off-band NON-alerting sensor once it clears ROOT_REL; otherwise
+  // the alerting sensor is its own root (e.g. a pressure fault alerting on pressure).
+  const rootCandidate = computed
+    .filter((r) => r.spec.name !== alerting && r.rel !== undefined)
+    .sort((a, b) => Math.abs(b.rel as number) - Math.abs(a.rel as number))[0];
+  const rootName = rootCandidate && Math.abs(rootCandidate.rel as number) >= ROOT_REL
+    ? rootCandidate.spec.name
+    : alerting;
+
+  const fmt = (v: number | undefined, unit: string) => (v === undefined ? "n/a" : `${v.toFixed(2)} ${unit}`);
+
+  return computed.map(({ spec, baselineVal, incidentVal, rel }) => {
+    const trend = rel === undefined ? "unknown" : rel > TREND_REL ? "rising" : rel < -TREND_REL ? "falling" : "flat";
+    let role: string;
+    if (spec.name === rootName) role = "root";
+    else if (spec.name === alerting) role = "symptom";
+    else if (rel !== undefined && Math.abs(rel) >= CORR_REL) role = "correlated";
+    else role = "normal";
+    const pct = rel === undefined ? "" : ` (${rel >= 0 ? "+" : ""}${(rel * 100).toFixed(1)}%)`;
+    const delta_summary = baselineVal !== undefined && incidentVal !== undefined
+      ? `Incident ${fmt(incidentVal, spec.unit)} vs baseline ${fmt(baselineVal, spec.unit)} — ${trend}${pct}`
+      : "Insufficient window coverage to compare.";
+    return {
+      name: spec.name,
+      query: `${spec.metric}{machine="${machine}"}`,
+      baseline: fmt(baselineVal, spec.unit),
+      incident_peak: fmt(incidentVal, spec.unit),
+      delta_summary,
+      trend,
+      role,
+    };
+  });
+}
+
 function normalizeReport(
   report: TelemetryInvestigatorReport,
   incident: Incident,
+  deterministicMetrics: TelemetryFinding[],
   gatherNote?: string,
 ): TelemetryInvestigatorReport {
   const caveats = report.caveats ?? [];
@@ -353,7 +510,9 @@ function normalizeReport(
       ...record,
       note: truncateBeforeCitation(record.note),
     })),
-    metrics: report.metrics ?? [],
+    // SCADA table is TS-owned, not the model's — derived from the raw Prometheus
+    // archives so it can never be dropped or given a wrong trend direction.
+    metrics: deterministicMetrics,
     open_questions: report.open_questions ?? [],
     caveats: gatherNote ? [`Evidence may be incomplete: ${gatherNote}`, ...caveats] : caveats,
   };
@@ -700,6 +859,7 @@ __chat_register({
         const partial = normalizeReport(
           await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: buildEvidenceJson(archivesByRef, incMs, baseMs) }),
           incident,
+          buildDeterministicMetrics(archivesByRef, incMs, baseMs, incident),
           deadlineNote,
         );
         return { message: JSON.stringify(partial) };
@@ -728,7 +888,12 @@ __chat_register({
     ctx.emit.message(`Synthesising evidence from ${archivesByRef.size} materialised tool archive(s)`);
     let report: TelemetryInvestigatorReport;
     try {
-      report = normalizeReport(await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: buildEvidenceJson(archivesByRef, incMs, baseMs) }), incident, gatherNote || undefined);
+      report = normalizeReport(
+        await analyzeTelemetryEvidenceCompatInput({ incident_json: brief, deterministic_evidence_json: buildEvidenceJson(archivesByRef, incMs, baseMs) }),
+        incident,
+        buildDeterministicMetrics(archivesByRef, incMs, baseMs, incident),
+        gatherNote || undefined,
+      );
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return { error: `synthesis failed: ${reason}` };
