@@ -5,6 +5,7 @@
   "signature": "telemetry-investigator@1.0.0",
   "tools": [
     "mcp/grafana/list_datasources",
+    "mcp/grafana/run_panel_query",
     "mcp/grafana/query_prometheus",
     "mcp/grafana/query_loki_logs",
     "mcp/grafana/get_annotations"

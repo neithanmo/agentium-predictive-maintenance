@@ -655,10 +655,10 @@ function renderMaintenanceMarkdown(report: MaintenanceReport): string {
 
     lines.push("### Telemetry evidence");
     if (report.telemetry.length > 0) {
-        lines.push("| Sensor | Baseline | Incident peak | Trend | Role |");
-        lines.push("| ------ | -------- | ------------- | ----- | ---- |");
+        lines.push("| Sensor | Baseline (prev) | Incident (current) | Δ (over window) | Trend | Role |");
+        lines.push("| ------ | --------------- | ------------------ | --------------- | ----- | ---- |");
         for (const m of report.telemetry) {
-            lines.push(`| ${sensorLabel(m.name)} | ${m.baseline} | ${m.incident_peak} | ${m.trend} | ${roleLabel(m.role)} |`);
+            lines.push(`| ${sensorLabel(m.name)} | ${m.baseline} | ${m.incident_peak} | ${m.delta_summary} | ${m.trend} | ${roleLabel(m.role)} |`);
         }
     } else {
         lines.push("- No SCADA sensor evidence was collected.");

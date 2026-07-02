@@ -177,11 +177,16 @@ function AnalyzeTelemetryEvidence(
     Required behaviour:
     1. `metrics`: return an empty array []. The SCADA sensor table (baseline,
        incident_peak, trend, role per sensor) is built deterministically by the host
-       from the raw Prometheus archives — anything you put here is discarded. You MUST
-       still READ the SCADA archives (temperature, vibration, pressure, coolant flow;
-       incident vs baseline) to ground `likely_cause` and `predictive_signal` below.
-    2. `mes_samples`: [] unless visible `mcp/grafana/query_loki_logs` archive has
-       line bodies. Copy 2–5 lines verbatim and cite each in `why`.
+       and rendered verbatim — anything you put here is discarded. SCADA evidence
+       arrives PRE-SUMMARISED in the `run_panel_query` archive (ref `@scada`), whose
+       body lists each sensor's `baseline` (previous), `incident_peak` (current),
+       `delta_summary`, `trend`, and `role`. You MUST read `@scada` to ground
+       `likely_cause` and `predictive_signal` below — treat the `role` tags as
+       authoritative (root vs symptom) and reason from the per-sensor numbers there.
+    2. `mes_samples`: [] unless the `mcp/grafana/query_loki_logs` archive (ref `@mes`)
+       is present. Its body holds `mes_lines`: pre-parsed, compact MES lines. Copy 2–5
+       of those lines VERBATIM into `mes_samples.line` (never re-serialise raw JSON) and
+       cite the evidence in `why`.
     3. `maintenance_history`: only from visible `mcp/grafana/get_annotations`
        archive containing `kind=cmms`. Copy date/component/note from annotation
        text JSON and cite note.

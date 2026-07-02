@@ -167,6 +167,10 @@ class McpGrafanaQueryPrometheusInput {
 
 type McpGrafanaQueryPrometheusOutput = OpaqueJson
 
+type McpGrafanaRunPanelQueryInput = OpaqueJson
+
+type McpGrafanaRunPanelQueryOutput = OpaqueJson
+
 /// Tool card for mcp/grafana/list_datasources: metadata for polymorphic Open selection.
 class McpGrafanaListDatasourcesToolCard {
   tool_name "mcp/grafana/list_datasources"
@@ -212,6 +216,54 @@ type McpGrafanaListDatasourcesSessionStep = McpGrafanaListDatasourcesOpenStep | 
 
 class McpGrafanaListDatasourcesSessionPlan {
   step McpGrafanaListDatasourcesSessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
+  citations string[] @description("Cite sources this output used. History: #N (session lines: user, assistant, tool calls). Archive: @N (Send/tool output only). Line-level: @N:L or @N:L1-L2 — use when a claim depends on specific lines, not a bare @N. Counter-evidence: prefix ! (e.g. !#N, !@N). Do not use # for archives or @ for history; namespaces differ.")
+}
+
+/// Tool card for mcp/grafana/run_panel_query: metadata for polymorphic Open selection.
+class McpGrafanaRunPanelQueryToolCard {
+  tool_name "mcp/grafana/run_panel_query"
+  description "Executes one or more dashboard panel queries with optional time range and variable overrides. Accepts an array of panel IDs to query in a single call. Fetches the dashboard\\, extracts queries from the specified panels\\, substitutes template variables and Grafana macros ($__range\\, $__rate_interval\\, $__interval)\\, and routes to the appropriate datasource (Prometheus\\, Loki\\, ClickHouse\\, CloudWatch\\, or InfluxDB). Returns results keyed by panel ID - partial failures are allowed (some panels can succeed while others fail). Use get_dashboard_summary first to find panel IDs. If a panel uses a template variable datasource you cannot access\\, provide datasourceUid and datasourceType to override."
+  session_policy "Strict"
+  capability "OneShot"
+  invocation_mode "single_shot"
+  input_summary "OpaqueJson"
+  tags string[] @description("Tool tags: mcp, mcp:grafana")
+}
+
+class McpGrafanaRunPanelQueryOpenStep {
+  op "Open"
+  tool_name "mcp/grafana/run_panel_query" @description("Tool to open")
+}
+
+class McpGrafanaRunPanelQuerySendStep {
+  op "Send"
+  tool_name "mcp/grafana/run_panel_query" @description("Tool this Send targets")
+  input McpGrafanaRunPanelQueryInput @description("Payload for this step.")
+  citations string[] @description("Cite what informed this Send. Two namespaces (do not mix syntax): (1) History = transcript line numbers in this session; cite as #N only. Do not use @ on history refs; do not add :line to # (#N:L is invalid for history). (2) Archive = tool-result register; cite the handle from a prior Send as @N. Bare @N names the archive only, not text inside it; cite archive line content only as @N:L or @N:L1-L2 after PageRead or SearchRead returned those lines. Prefix ! on an entry for counter-evidence.")
+}
+
+class McpGrafanaRunPanelQuerySearchReadStep {
+  op "SearchRead"
+  input ArchiveSearchReadInput @description("SearchRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a filtered window: required archive_ref and non-empty grep. Why: the summary line is not the text; this step materializes matching lines. If the prior read shows offset=, continue with that offset. For contiguous unfiltered text, use PageRead instead.")
+}
+
+class McpGrafanaRunPanelQueryPageReadStep {
+  op "PageRead"
+  input ArchivePageReadInput @description("PageRead step: archive_ref must be an @ handle (@1, @2, …) from a prior Send only — never #N or any # syntax (# indexes transcript lines, not archives). Read a contiguous window: required archive_ref; omit grep. Why: the summary line is not the body; this step materializes lines. The host line may show offset= for the next page. For line filtering, use SearchRead.")
+}
+
+class McpGrafanaRunPanelQueryFinishStep {
+  op "Finish"
+}
+
+class McpGrafanaRunPanelQueryAbortStep {
+  op "Abort"
+}
+
+type McpGrafanaRunPanelQuerySessionStep = McpGrafanaRunPanelQueryOpenStep | McpGrafanaRunPanelQuerySendStep | McpGrafanaRunPanelQuerySearchReadStep | McpGrafanaRunPanelQueryPageReadStep | McpGrafanaRunPanelQueryFinishStep | McpGrafanaRunPanelQueryAbortStep
+
+class McpGrafanaRunPanelQuerySessionPlan {
+  step McpGrafanaRunPanelQuerySessionStep @description("Emit one step. Legal `op` and field shapes: this return type and the `*OpenStep` / `*SendStep` / `SearchRead` / `PageRead` / `Finish` / `Abort` classes in this file — do not paraphrase JSON field lists in the prompt. @N beside a prior Send is an archive handle for PageRead/SearchRead (archive_ref is @ only). Do not use #N as an archive handle — #N indexes transcript lines only. Access: read.")
   citations string[] @description("Cite sources this output used. History: #N (session lines: user, assistant, tool calls). Archive: @N (Send/tool output only). Line-level: @N:L or @N:L1-L2 — use when a claim depends on specific lines, not a bare @N. Counter-evidence: prefix ! (e.g. !#N, !@N). Do not use # for archives or @ for history; namespaces differ.")
 }
 
