@@ -67,14 +67,14 @@ spec:
               wait_runner
 {{- if .Values.agentiumRunner.mcp.grafana.enabled }}
               echo "[agent-deployer] enabling Grafana MCP registry snapshot"
-              cargo-agent-platform mcp enable {{ .Values.agentiumRunner.mcp.grafana.serverId | quote }} \
+              agentium mcp enable {{ .Values.agentiumRunner.mcp.grafana.serverId | quote }} \
                 --config /config/mcp-servers.json \
                 --repository-url "$REPO_URL" \
                 --runner-token "${RUNNER_TOKEN:-}" \
                 --yes
 {{- end }}
               echo "[agent-deployer] regenerating demo agents from live registry"
-              cargo-agent-platform regen \
+              agentium regen \
                 --repository-url "$REPO_URL" \
                 --path /agents/maintenance-coordinator \
                 --path /agents/telemetry-investigator \
@@ -82,7 +82,7 @@ spec:
 
               echo "[agent-deployer] publishing and deploying demo agents"
               wait_runner
-              cargo-agent-platform push \
+              agentium push \
                 --repository-url "$REPO_URL" \
                 --url "$RUNNER_URL" \
                 --runner-token "${RUNNER_TOKEN:-}" \
@@ -91,8 +91,6 @@ spec:
                   /agents/slack-notify \
                   /agents/maintenance-coordinator
           env:
-            - name: BAML_AGENT_BUILDER
-              value: /usr/local/bin/baml-agent-builder
             - name: RUNNER_TOKEN
               valueFrom:
                 secretKeyRef:

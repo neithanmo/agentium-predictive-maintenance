@@ -140,7 +140,7 @@ agentiumRunner:
     metricsExporter: none
     protocol: grpc
     endpoint: ""
-    serviceName: baml-agent-runner
+    serviceName: agentium-runner
   resources:
     requests:
       cpu: 250m

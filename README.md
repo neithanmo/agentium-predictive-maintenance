@@ -7,8 +7,14 @@ Agentium predictive-maintenance copilot over a simulated CVD chamber: continuous
 ## Prereqs
 
 - `docker`, `kubectl`, `helm`, `k3d`, `jq`, `curl`, `just`
-- Demo runner image `agentium-runner:demo` (loaded into k3d; build with `just build-runner` if missing)
+- Demo image `agentium-runner:demo` — the single `agentium` binary (runner + builder + SDK) running `agentium serve`; loaded into k3d. Build with `just build-release` then `docker build -t agentium-runner:demo .` if missing.
 - `.env` with secrets (see below)
+
+> **One binary.** Agentium now ships a single `agentium` binary that wraps the
+> former `baml-agent-runner` (runner → `agentium serve`), the build pipeline
+> (server-side build on publish), and `cargo-agent-platform` (SDK subcommands:
+> `install`, `deploy`, `chat`, `eval`, `new-agent`). There is no separate runner,
+> builder, or `cargo-agent-platform` binary. See [`docs/reference/agentium-cli.md`](docs/reference/agentium-cli.md).
 
 ## Configure
 
@@ -36,6 +42,8 @@ One command installs cluster stack, service images, Helm chart, Grafana MCP, and
 just nuke k3d
 just pf-start
 ```
+
+`just pf-start` runs port-forwards in background. Alternative: `just port-forward` blocks current terminal and stops forwards on Ctrl-C.
 
 Stop any local runner on `:18080` before port-forwarding.
 
@@ -82,16 +90,16 @@ SKIP_INSTALL=0 just e2e
 | `stepper-sim` | Simulated CVD chamber: temperature, vibration, pressure, coolant flow, MES logs |
 | `fault-injector` | Seeded bounded fault injection, Grafana CMMS/window annotations, ground-truth ledger |
 | `grafana`, `prometheus`, `loki`, `alloy` | Observability stack |
-| `agentium-runner` | Agentium runner + MCP runtime |
-| `agentium-demo-agent-deployer` (Job) | Enables Grafana MCP, regens & pushes agents |
+| `agentium-runner` | Single `agentium` binary via `agentium serve` (runner + server-side builder + SDK) + MCP runtime |
+| `agentium-demo-agent-deployer` (Job) | Enables Grafana MCP, publishes agents (server-side build on publish) |
 
-Grafana MCP runs in cluster runner image (`/usr/local/bin/mcp-grafana`) and Helm ConfigMap `agentium-demo-mcp`.
+Grafana MCP runs in the cluster `agentium` image (`/usr/local/bin/mcp-grafana`) and Helm ConfigMap `agentium-demo-mcp`.
 
 ## Common commands
 
 | Goal | Command |
 |------|---------|
-| Build runner | `just build-runner` |
+| Build the `agentium` binary | `just build-release` (produces `target/release/agentium`) |
 | Fresh install | `just nuke k3d` |
 | Install only | `just setup k3d` or `just install` |
 | First-time cluster + install | `just up` |

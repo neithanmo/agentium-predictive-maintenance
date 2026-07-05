@@ -1,4 +1,4 @@
-# Agentium observability demo runner image from source.
+# Agentium observability demo image from source.
 # Default clone ref is main; override AGENTIUM_OS_REF to test branches.
 # Build:
 #   docker build -t agentium-runner:demo -f Dockerfile.runner-demo.source \
@@ -42,11 +42,8 @@ ENV CARGO_PROFILE_RELEASE_LTO=thin
 ENV CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 
 RUN cargo build --release \
-      -p baml-agent-runner \
-      -p baml-rt-builder \
-      -p cargo-agent-platform \
-      --features baml-agent-runner/grafana-alerts,baml-agent-runner/slack-notify,baml-rt-builder/slack-notify \
-      --bins
+      --bin agentium \
+      --features grafana-alerts,slack-notify
 
 FROM debian:bookworm-slim AS runtime
 
@@ -69,9 +66,7 @@ RUN groupadd -r agentium && useradd -r -g agentium -d /data -s /sbin/nologin age
     && mkdir -p /data /web/dist /tmp/npm-cache /tmp/uv-cache /tmp/.cache \
     && chown -R agentium:agentium /data /tmp/npm-cache /tmp/uv-cache /tmp/.cache
 
-COPY --from=builder /build/target/release/baml-agent-runner /usr/local/bin/
-COPY --from=builder /build/target/release/baml-agent-builder /usr/local/bin/
-COPY --from=builder /build/target/release/cargo-agent-platform /usr/local/bin/
+COPY --from=builder /build/target/release/agentium /usr/local/bin/
 COPY --from=web-builder /src/web/dist /web/dist
 
 RUN set -eu; \
@@ -81,13 +76,12 @@ RUN set -eu; \
     chmod +x /usr/local/bin/mcp-grafana; \
     rm -f /tmp/mcp-grafana.tgz; \
     /usr/local/bin/mcp-grafana --help >/dev/null; \
-    baml-agent-runner --help >/dev/null; \
-    baml-agent-builder --help >/dev/null; \
-    cargo-agent-platform --help >/dev/null
+    agentium --help >/dev/null; \
+    agentium serve --help >/dev/null
 
 USER 1000
 
 EXPOSE 18080
 
-ENTRYPOINT ["baml-agent-runner"]
-CMD ["--serve-http", "0.0.0.0:18080", "--repository-url", "http://127.0.0.1:18080/repository", "--state-dir", "/data/runner-state", "--repository-dir", "/data/repository", "--provenance-db", "/data/runner-state/provenance.db", "--web-dir", "/web/dist"]
+ENTRYPOINT ["agentium"]
+CMD ["serve", "--serve-http", "0.0.0.0:18080", "--repository-url", "http://127.0.0.1:18080/repository", "--state-dir", "/data/runner-state", "--repository-dir", "/data/repository", "--provenance-db", "/data/runner-state/provenance.db", "--web-dir", "/web/dist"]
