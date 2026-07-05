@@ -8,7 +8,7 @@ default_registry := env_var_or_default("MAINTENANCE_DEMO_REGISTRY", "ghcr.io/sem
 default_tag := env_var_or_default("MAINTENANCE_DEMO_TAG", "latest")
 default_runner_image := env_var_or_default("MAINTENANCE_DEMO_RUNNER_IMAGE", "agentium-runner:demo")
 runner_build_mode := env_var_or_default("RUNNER_BUILD_MODE", "release")
-agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.1.2")
+agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.2.1")
 agentium_os_repo := env_var_or_default("AGENTIUM_OS_REPO", "https://github.com/semiotic-agentium/agentium-os.git")
 agentium_os_ref := env_var_or_default("AGENTIUM_OS_REF", "main")
 mcp_grafana_version := env_var_or_default("MCP_GRAFANA_VERSION", "v0.14.0")
@@ -17,26 +17,20 @@ default_namespace := env_var_or_default("NAMESPACE", "agentium-demo")
 default_runner_secret := env_var_or_default("RUNNER_SECRET", "agentium-demo-secrets")
 default_runner_token_key := env_var_or_default("RUNNER_TOKEN_KEY", "RUNNER_TOKEN")
 
-# Local-dev (no cluster) settings. The runner + cargo-agent-platform crates live
-# in the parent monorepo (two levels up from this demo dir).
-local_runner_url := env_var_or_default("RUNNER_URL", "http://127.0.0.1:18080")
-local_serve_addr := env_var_or_default("RUNNER_SERVE_ADDR", "127.0.0.1:18080")
-grafana_mcp_config := env_var_or_default("GRAFANA_MCP_CONFIG", "/tmp/grafana-mcp-servers.json")
-grafana_mcp_url := env_var_or_default("GRAFANA_URL", "http://127.0.0.1:3000")
-grafana_mcp_user := env_var_or_default("GRAFANA_USERNAME", "admin")
+# Runner URL reached via cluster Service or `just pf-start` port-forward.
+runner_url := env_var_or_default("RUNNER_URL", "http://127.0.0.1:18080")
 
 # List recipes.
 default:
     @just --justfile {{justfile()}} --list
 
-# Validate local service workspace and Helm chart rendering.
+# Validate Helm chart rendering.
 check:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{demo_dir}}"
-    cargo check --workspace
     helm template agentium-observability-demo ./helm >/tmp/predictive-maintenance-helm.yaml
-    echo "[check] cargo + helm ok"
+    echo "[check] helm ok"
 
 # Repack helm/files/demo-agents.tar from current agent sources.
 pack-agents:
@@ -77,7 +71,7 @@ build-services registry=default_registry tag=default_tag:
     docker build -t '{{registry}}/stepper-sim:{{tag}}' -f services/stepper-sim/Dockerfile .
     docker build -t '{{registry}}/fault-injector:{{tag}}' -f services/fault-injector/Dockerfile .
 
-# Build runner image. Default uses released agentium-os binaries; source mode clones/builds AGENTIUM_OS_REF.
+# Build runner image. Default uses released agentium-os binary; source mode clones/builds AGENTIUM_OS_REF inside Docker.
 build-runner runner_image=default_runner_image mode=runner_build_mode:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -173,12 +167,12 @@ up *args='':
 nuke kind='k3d' namespace=default_namespace:
     cd "{{demo_dir}}" && NAMESPACE='{{namespace}}' LOAD_KIND='{{kind}}' bash scripts/nuke.sh
 
-# Deploy all demo agents to already-running runner by regenerating then pushing each agent.
-deploy-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=local_runner_url:
+# Deploy local agent source edits to cluster runner (usually via `just pf-start`).
+deploy-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     just --justfile "{{justfile()}}" push-agents '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
 
-# Regen then push all demo agents, one agent at a time. Uses the deployed runner-compatible CLI image.
-push-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=local_runner_url:
+# Regen then push all demo agents, one agent at a time. CLI runs from the released agentium image; target is cluster runner.
+push-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
     agents=(
@@ -195,143 +189,20 @@ push-agents namespace=default_namespace secret=default_runner_secret key=default
       just --justfile "{{justfile()}}" push "$agent" '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
     done
 
-# Deploy coordinator only to already-running runner. Useful for fast iteration; full incident flow still needs investigator + slack-notify deployed.
-deploy-coordinator runner_url='http://127.0.0.1:18080':
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{demo_dir}}"
-    repo_url="{{runner_url}}/repository"
-    agent="{{demo_dir}}/agents/maintenance-coordinator"
-    cargo-agent-platform regen --repository-url "$repo_url" --path "$agent"
-    cargo-agent-platform push \
-      --repository-url "$repo_url" \
-      --url "{{runner_url}}" \
-      --runner-token "${RUNNER_TOKEN:-}" \
-      --agents "$agent"
-
-# ---- Local development (no cluster) -------------------------------------------
-# Two-terminal flow:
-#   term 1:  just dev-runner          # runner + Grafana MCP, foreground
-#   term 2:  just dev-setup           # enable MCP + regen agents (DEV_PUSH=1 to deploy)
-# The cluster path (helm agent-deployer) does the enable/regen/push automatically;
-# these recipes reproduce it locally for fast iteration and to commit generated files.
-# Override path with GRAFANA_MCP_CONFIG, endpoint with GRAFANA_URL, user with GRAFANA_USERNAME.
-
-# Write a temporary Grafana MCP server config for local dev (uvx-based; host needs `uvx`).
-dev-mcp-config:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cfg='{{grafana_mcp_config}}'
-    mkdir -p "$(dirname "$cfg")"
-    cat >"$cfg" <<'JSON'
-    {
-      "mcpServers": {
-        "grafana": {
-          "command": "uvx",
-          "args": ["mcp-grafana", "-t", "stdio"],
-          "env": {
-            "GRAFANA_URL": "{{grafana_mcp_url}}",
-            "GRAFANA_USERNAME": "{{grafana_mcp_user}}",
-            "HOME": "/tmp",
-            "XDG_CACHE_HOME": "/tmp/.cache"
-          },
-          "secrets": [
-            {
-              "name": "GRAFANA_PASSWORD",
-              "description": "Grafana credential",
-              "reason": "Read Prometheus/Loki/annotations through Grafana MCP"
-            }
-          ],
-          "sandbox": {
-            "import_timeout_secs": 60,
-            "runtime_call_timeout_secs": 120
-          }
-        }
-      }
-    }
-    JSON
-    echo "[dev-mcp-config] wrote $cfg (GRAFANA_URL={{grafana_mcp_url}})"
-
-# Requires GRAFANA_PASSWORD (defaults to admin). Needs Grafana reachable at GRAFANA_URL
-# (e.g. `just pf-start` or a local Grafana on :3000). Run `just dev-setup` in another terminal.
-
-# Start the runner locally in the FOREGROUND with the Grafana MCP config.
-dev-runner:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cfg='{{grafana_mcp_config}}'
-    [[ -f "$cfg" ]] || just --justfile "{{justfile()}}" dev-mcp-config
-    repo_root="$(cd "{{demo_dir}}/../.." && pwd)"
-    mkdir -p "{{demo_dir}}/.run"
-    export BAML_MCP_SERVERS_CONFIG="$cfg"
-    export GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-admin}"
-    echo "[dev-runner] serving {{local_serve_addr}} | mcp=$cfg | provenance={{demo_dir}}/.run/provenance.db"
-    cd "$repo_root"
-    cargo run -p baml-agent-runner --features baml-agent-runner/grafana-alerts,baml-agent-runner/slack-notify -- \
-      --a2a-stdio \
-      --serve-http '{{local_serve_addr}}' \
-      --provenance-db "{{demo_dir}}/.run/provenance.db"
-
-# Requires `just dev-runner` in another terminal. Set DEV_PUSH=1 to also publish+deploy.
-
-# Enable Grafana MCP + regen all three agents against the running local runner.
-dev-setup:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cfg='{{grafana_mcp_config}}'
-    [[ -f "$cfg" ]] || just --justfile "{{justfile()}}" dev-mcp-config
-    repo_root="$(cd "{{demo_dir}}/../.." && pwd)"
-    repo_url="{{local_runner_url}}/repository"
-    token="${RUNNER_TOKEN:-demo-runner-token}"
-    export GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-admin}"
-
-    cli=(cargo run -q -p cargo-agent-platform --features baml-rt-builder/grafana-alerts,baml-rt-builder/slack-notify --)
-    if command -v cargo-agent-platform >/dev/null 2>&1; then cli=(cargo-agent-platform); fi
-
-    agents=(
-      "{{demo_dir}}/agents/maintenance-coordinator"
-      "{{demo_dir}}/agents/telemetry-investigator"
-      "{{demo_dir}}/agents/slack-notify"
-    )
-    paths=()
-    for a in "${agents[@]}"; do paths+=(--path "$a"); done
-
-    cd "$repo_root"
-    echo "[dev-setup] enabling Grafana MCP from $cfg"
-    "${cli[@]}" mcp enable grafana --config "$cfg" --repository-url "$repo_url" --runner-token "$token" --yes
-    echo "[dev-setup] regenerating agents against $repo_url"
-    "${cli[@]}" regen --repository-url "$repo_url" "${paths[@]}"
-    if [[ "${DEV_PUSH:-0}" == "1" ]]; then
-      echo "[dev-setup] pushing agents to {{local_runner_url}}"
-      "${cli[@]}" push --repository-url "$repo_url" --url "{{local_runner_url}}" --runner-token "$token" --agents "${agents[@]}"
-    fi
-    echo "[dev-setup] done"
-
-# Regen one local agent dir against the local runner. Usage: just dev-regen agents/telemetry-investigator
-dev-regen path:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    repo_root="$(cd "{{demo_dir}}/../.." && pwd)"
-    repo_url="{{local_runner_url}}/repository"
-    cli=(cargo run -q -p cargo-agent-platform --features baml-rt-builder/grafana-alerts,baml-rt-builder/slack-notify --)
-    if command -v cargo-agent-platform >/dev/null 2>&1; then cli=(cargo-agent-platform); fi
-    cd "$repo_root"
-    "${cli[@]}" regen --repository-url "$repo_url" --path "{{demo_dir}}/{{path}}"
-
-# Regen one agent using the deployed runner-compatible CLI image. Usage: just regen agents/telemetry-investigator
-regen path runner_image=default_runner_image runner_url=local_runner_url:
+# Regen one agent using the deployed agentium image. Usage: just regen agents/telemetry-investigator
+regen path runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
     docker run --rm --network host \
-      --entrypoint /usr/local/bin/cargo-agent-platform \
+      --entrypoint /usr/local/bin/agentium \
       -v "{{demo_dir}}:/work" -w /work \
       '{{runner_image}}' \
       regen \
         --repository-url '{{runner_url}}/repository' \
         --path '/work/{{path}}'
 
-# Push one agent using the deployed runner-compatible CLI image. Usage: just push agents/telemetry-investigator
-push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=local_runner_url:
+# Push one agent using the deployed agentium image. Usage: just push agents/telemetry-investigator
+push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
     token="${RUNNER_TOKEN:-}"
@@ -343,7 +214,7 @@ push path namespace=default_namespace secret=default_runner_secret key=default_r
       exit 1
     fi
     docker run --rm --network host \
-      --entrypoint /usr/local/bin/cargo-agent-platform \
+      --entrypoint /usr/local/bin/agentium \
       -v "{{demo_dir}}:/work" -w /work \
       -e RUNNER_TOKEN="$token" \
       '{{runner_image}}' \
@@ -353,8 +224,8 @@ push path namespace=default_namespace secret=default_runner_secret key=default_r
         --runner-token "$token" \
         --agents '/work/{{path}}'
 
-# Regen then push one agent using the deployed runner-compatible CLI image. Usage: just regen-push agents/telemetry-investigator
-regen-push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=local_runner_url:
+# Regen then push one agent using the deployed agentium image. Usage: just regen-push agents/telemetry-investigator
+regen-push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     just --justfile "{{justfile()}}" regen '{{path}}' '{{runner_image}}' '{{runner_url}}'
     just --justfile "{{justfile()}}" push '{{path}}' '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
 

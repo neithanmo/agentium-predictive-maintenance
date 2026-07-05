@@ -70,6 +70,7 @@ spec:
           image: "{{ .Values.agentiumRunner.image.repository }}:{{ .Values.agentiumRunner.image.tag }}"
           imagePullPolicy: {{ .Values.agentiumRunner.image.pullPolicy }}
           args:
+            - serve
             - --serve-http
             - "0.0.0.0:{{ .Values.agentiumRunner.service.port }}"
             - --repository-url

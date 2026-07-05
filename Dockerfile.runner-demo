@@ -1,11 +1,11 @@
 # Agentium observability demo runner image.
-# Default path: download released agentium-os binaries, then bake mcp-grafana.
+# Default path: download released agentium-os agentium binary, then bake mcp-grafana.
 # Build:
 #   docker build -t agentium-runner:demo -f Dockerfile.runner-demo .
 
 FROM debian:bookworm-slim AS runtime
 
-ARG AGENTIUM_OS_VERSION=v0.1.2
+ARG AGENTIUM_OS_VERSION=v0.2.1
 ARG AGENTIUM_OS_TARGET=x86_64-unknown-linux-gnu
 ARG AGENTIUM_OS_BASE_URL=https://github.com/semiotic-agentium/agentium-os/releases/download
 ARG MCP_GRAFANA_VERSION=v0.14.0
@@ -34,15 +34,12 @@ RUN set -eu; \
     curl -fsSL -o /tmp/agentium-os.tgz "$url"; \
     mkdir -p /tmp/agentium-os; \
     tar -xzf /tmp/agentium-os.tgz -C /tmp/agentium-os; \
-    for bin in baml-agent-runner baml-agent-builder cargo-agent-platform; do \
-      found="$(find /tmp/agentium-os -type f -name "$bin" -perm /111 | head -n 1)"; \
-      if [ -z "$found" ]; then echo "ERROR: $bin missing from $archive" >&2; exit 1; fi; \
-      install -m 0755 "$found" "/usr/local/bin/$bin"; \
-    done; \
+    found="$(find /tmp/agentium-os -type f -name agentium -perm /111 | head -n 1)"; \
+    if [ -z "$found" ]; then echo "ERROR: agentium missing from $archive" >&2; exit 1; fi; \
+    install -m 0755 "$found" /usr/local/bin/agentium; \
     rm -rf /tmp/agentium-os /tmp/agentium-os.tgz; \
-    baml-agent-runner --help >/dev/null; \
-    baml-agent-builder --help >/dev/null; \
-    cargo-agent-platform --help >/dev/null
+    agentium --help >/dev/null; \
+    agentium serve --help >/dev/null
 
 RUN set -eu; \
     curl -fsSL -o /tmp/mcp-grafana.tgz \
@@ -56,5 +53,5 @@ USER 1000
 
 EXPOSE 18080
 
-ENTRYPOINT ["baml-agent-runner"]
-CMD ["--serve-http", "0.0.0.0:18080", "--repository-url", "http://127.0.0.1:18080/repository", "--state-dir", "/data/runner-state", "--repository-dir", "/data/repository", "--provenance-db", "/data/runner-state/provenance.db", "--web-dir", "/web/dist"]
+ENTRYPOINT ["agentium"]
+CMD ["serve", "--serve-http", "0.0.0.0:18080", "--repository-url", "http://127.0.0.1:18080/repository", "--state-dir", "/data/runner-state", "--repository-dir", "/data/repository", "--provenance-db", "/data/runner-state/provenance.db", "--web-dir", "/web/dist"]

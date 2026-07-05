@@ -90,7 +90,7 @@ kubectl -n agentium-demo port-forward svc/agentium-runner 18080:18080
 ## Notes
 
 - Chart assumes images already exist in cluster registry or have been loaded into local cluster.
-- Runner/deployer image must contain `cargo-agent-platform`, `baml-agent-runner`, and `baml-agent-builder`.
+- Runner/deployer image must contain single `agentium` binary.
 - Runner/deployer image must contain Grafana MCP adapter runtime. `Dockerfile.runner-demo` bakes `/usr/local/bin/mcp-grafana`; values default to that path.
 - Agent deployer Helm hook waits for runner, enables Grafana MCP, regenerates demo agents, then pushes `maintenance-coordinator`, `telemetry-investigator`, and `slack-notify`.
 - `fault-injector` writes Grafana annotations and SQLite ledger.
