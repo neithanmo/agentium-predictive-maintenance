@@ -171,7 +171,7 @@ nuke kind='k3d' namespace=default_namespace:
 deploy-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     just --justfile "{{justfile()}}" push-agents '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
 
-# Regen then push all demo agents, one agent at a time. CLI runs from the released agentium image; target is cluster runner.
+# Publish and deploy all demo agents, one agent at a time. CLI runs from runner image; target is cluster runner.
 push-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -181,27 +181,15 @@ push-agents namespace=default_namespace secret=default_runner_secret key=default
       "agents/slack-notify"
     )
     for agent in "${agents[@]}"; do
-      echo "[push-agents] regen $agent"
-      just --justfile "{{justfile()}}" regen "$agent" '{{runner_image}}' '{{runner_url}}'
-    done
-    for agent in "${agents[@]}"; do
-      echo "[push-agents] push $agent"
+      echo "[push-agents] install $agent"
       just --justfile "{{justfile()}}" push "$agent" '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
     done
 
-# Regen one agent using the deployed agentium image. Usage: just regen agents/telemetry-investigator
+# Obsolete compatibility target. Current CLI uses `install agent` via `just push`.
 regen path runner_image=default_runner_image runner_url=runner_url:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    docker run --rm --network host \
-      --entrypoint /usr/local/bin/agentium \
-      -v "{{demo_dir}}:/work" -w /work \
-      '{{runner_image}}' \
-      regen \
-        --repository-url '{{runner_url}}/repository' \
-        --path '/work/{{path}}'
+    @echo "[regen] obsolete in current agentium CLI; use: just push {{path}}"
 
-# Push one agent using the deployed agentium image. Usage: just push agents/telemetry-investigator
+# Publish and deploy one agent using runner image. Usage: just push agents/telemetry-investigator
 push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -218,15 +206,14 @@ push path namespace=default_namespace secret=default_runner_secret key=default_r
       -v "{{demo_dir}}:/work" -w /work \
       -e RUNNER_TOKEN="$token" \
       '{{runner_image}}' \
-      push \
+      install agent \
         --repository-url '{{runner_url}}/repository' \
         --url '{{runner_url}}' \
         --runner-token "$token" \
-        --agents '/work/{{path}}'
+        --path '/work/{{path}}'
 
-# Regen then push one agent using the deployed agentium image. Usage: just regen-push agents/telemetry-investigator
+# Publish and deploy one agent using runner image. Usage: just regen-push agents/telemetry-investigator
 regen-push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
-    just --justfile "{{justfile()}}" regen '{{path}}' '{{runner_image}}' '{{runner_url}}'
     just --justfile "{{justfile()}}" push '{{path}}' '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
 
 # Trigger fault incident.

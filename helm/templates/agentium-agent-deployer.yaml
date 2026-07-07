@@ -73,23 +73,19 @@ spec:
                 --runner-token "${RUNNER_TOKEN:-}" \
                 --yes
 {{- end }}
-              echo "[agent-deployer] regenerating demo agents from live registry"
-              agentium regen \
-                --repository-url "$REPO_URL" \
-                --path /agents/maintenance-coordinator \
-                --path /agents/telemetry-investigator \
-                --path /agents/slack-notify
-
               echo "[agent-deployer] publishing and deploying demo agents"
               wait_runner
-              agentium push \
-                --repository-url "$REPO_URL" \
-                --url "$RUNNER_URL" \
-                --runner-token "${RUNNER_TOKEN:-}" \
-                --agents \
-                  /agents/telemetry-investigator \
-                  /agents/slack-notify \
-                  /agents/maintenance-coordinator
+              for agent in \
+                /agents/telemetry-investigator \
+                /agents/slack-notify \
+                /agents/maintenance-coordinator; do
+                echo "[agent-deployer] install $agent"
+                agentium install agent \
+                  --repository-url "$REPO_URL" \
+                  --url "$RUNNER_URL" \
+                  --runner-token "${RUNNER_TOKEN:-}" \
+                  --path "$agent"
+              done
           env:
             - name: RUNNER_TOKEN
               valueFrom:
