@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Enable Grafana MCP, regenerate demo agents against the live runner registry,
-# then publish+deploy them into the runner via the released agentium image.
+# Enable Grafana MCP, then publish+deploy demo agents into the runner via the agentium image.
 #
 # No local agentium/cargo repo required. CLI runs inside RUNNER_IMAGE.
 #
@@ -12,7 +11,6 @@
 #   GRAFANA_MCP_ID     MCP server id (default: grafana)
 #   RUNNER_TOKEN       runner token (default: demo-runner-token)
 #   SKIP_MCP_ENABLE    1 to skip mcp enable; auto-skipped if server absent from MCP_CONFIG
-#   SKIP_REGEN         1 to skip regen
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,13 +23,7 @@ MCP_CONFIG="${MCP_CONFIG:-$HOME/.agentium-os/mcp-servers.json}"
 GRAFANA_MCP_ID="${GRAFANA_MCP_ID:-grafana}"
 RUNNER_TOKEN="${RUNNER_TOKEN:-demo-runner-token}"
 
-agent_args=(
-  --path /work/agents/maintenance-coordinator
-  --path /work/agents/telemetry-investigator
-  --path /work/agents/slack-notify
-)
-
-push_agents=(
+agents=(
   /work/agents/maintenance-coordinator
   /work/agents/telemetry-investigator
   /work/agents/slack-notify
@@ -88,16 +80,14 @@ if [[ "${SKIP_MCP_ENABLE:-0}" != "1" ]]; then
   fi
 fi
 
-if [[ "${SKIP_REGEN:-0}" != "1" ]]; then
-  echo "[deploy-agents] regenerating demo agents from $REPOSITORY_URL using $RUNNER_IMAGE"
-  agentium regen --repository-url "$REPOSITORY_URL" "${agent_args[@]}"
-fi
-
 echo "[deploy-agents] publishing and deploying demo agents to $RUNNER_URL using $RUNNER_IMAGE"
-agentium push \
-  --repository-url "$REPOSITORY_URL" \
-  --url "$RUNNER_URL" \
-  --runner-token "$RUNNER_TOKEN" \
-  --agents "${push_agents[@]}"
+for agent in "${agents[@]}"; do
+  echo "[deploy-agents] install $agent"
+  agentium install agent \
+    --repository-url "$REPOSITORY_URL" \
+    --url "$RUNNER_URL" \
+    --runner-token "$RUNNER_TOKEN" \
+    --path "$agent"
+done
 
 echo "[deploy-agents] done"

@@ -46,6 +46,51 @@ const A2A_DEADLINE_MS = 10 * 60 * 1000;          // system/internal_a2a child ag
 const TOOL_DEADLINE_MS = 2 * 60 * 1000;          // single MCP / host tool call
 const SESSION_STALL_MS = 90 * 1000;              // no progress for this long → abort
 
+// De-duplicate repeated Grafana webhook dispatches for the SAME incident. Grafana
+// re-notifies while firing (repeat_interval) AND re-fires when a noisy metric flaps
+// across the threshold (verified in logs: same `fingerprint` a062…, differing
+// `startsAt` 14:29:20 vs 14:31:30, all status=firing). Each hit is a fresh dispatch
+// with a new context_id, so without this every repeat/flap/resolve spawns another
+// investigation + Slack post for one physical incident. The alert `fingerprint` is
+// stable across all of them, so we claim it on first handling and skip further
+// dispatches within the window. `startsAt` is NOT usable (it changes per flap).
+//
+// Claimed at CLAIM time (before the long investigation) so a repeat arriving mid-
+// investigation is dropped, not serialized behind it.
+//
+// SLIDING window, measured from the LAST dispatch for the fingerprint (not the first):
+// every repeat/flap refreshes it, so it stays closed for the whole incident yet frees
+// ~WINDOW after the incident actually ENDS (dispatches stop when it resolves). That is
+// far friendlier for rapid re-testing than a fixed-from-first-fire window — you wait
+// ~WINDOW after recovery, not WINDOW from the initial page. WINDOW just needs to exceed
+// the largest gap between same-incident dispatches (observed: 1m repeats, 2m flap gap).
+//
+// Module-level state persists because the agent module is loaded once (__chat_register)
+// and handles many dispatches. If the host ever recycles it, we degrade gracefully to
+// today's behaviour (a duplicate slips through) — never worse.
+const INCIDENT_DEDUP_WINDOW_MS = 5 * 60 * 1000;
+const recentIncidents = new Map<string, number>();
+
+function dedupKey(incident: Incident): string {
+    return incident.fingerprint && incident.fingerprint.length > 0
+        ? incident.fingerprint
+        : `${incident.machine}:${incident.alertName}`;
+}
+
+// True if this fingerprint was seen within the sliding window (→ skip). Always records
+// `now` (sliding refresh) and prunes stale entries, so the window trails the last
+// dispatch and reopens once the incident stops re-firing.
+function claimIncidentOrSkip(incident: Incident, now: number): boolean {
+    const key = dedupKey(incident);
+    const last = recentIncidents.get(key);
+    const isDuplicate = last !== undefined && now - last < INCIDENT_DEDUP_WINDOW_MS;
+    recentIncidents.set(key, now);
+    for (const [k, ts] of recentIncidents) {
+        if (k !== key && now - ts >= INCIDENT_DEDUP_WINDOW_MS) recentIncidents.delete(k);
+    }
+    return isDuplicate;
+}
+
 type GrafanaAlert = {
     status: string;
     labels?: Record<string, unknown>;
@@ -610,10 +655,10 @@ function renderMaintenanceMarkdown(report: MaintenanceReport): string {
 
     lines.push("### Telemetry evidence");
     if (report.telemetry.length > 0) {
-        lines.push("| Sensor | Baseline | Incident peak | Trend | Role |");
-        lines.push("| ------ | -------- | ------------- | ----- | ---- |");
+        lines.push("| Sensor | Baseline (prev) | Incident (current) | Δ (over window) | Trend | Role |");
+        lines.push("| ------ | --------------- | ------------------ | --------------- | ----- | ---- |");
         for (const m of report.telemetry) {
-            lines.push(`| ${sensorLabel(m.name)} | ${m.baseline} | ${m.incident_peak} | ${m.trend} | ${roleLabel(m.role)} |`);
+            lines.push(`| ${sensorLabel(m.name)} | ${m.baseline} | ${m.incident_peak} | ${m.delta_summary} | ${m.trend} | ${roleLabel(m.role)} |`);
         }
     } else {
         lines.push("- No SCADA sensor evidence was collected.");
@@ -726,6 +771,13 @@ __chat_register({
         const incidents = groupAlerts(alerts).map((g) => incidentFromGroup(request, g));
 
         const results = await Promise.all(incidents.map(async (incident) => {
+            // Drop repeats/flaps/resolves of an incident we already picked up. Claimed
+            // synchronously (before any await) so a near-simultaneous re-fire is skipped
+            // rather than spawning a second, serialized investigation.
+            if (claimIncidentOrSkip(incident, Date.now())) {
+                return `incident [${firedAlertNames(incident)}] on ${incident.machine} ${incident.status} context_id=${incident.contextId}; DEDUPED — same fingerprint (${dedupKey(incident)}) handled within ${INCIDENT_DEDUP_WINDOW_MS / 1000}s; no investigation or Slack post`;
+            }
+
             const isResolved = incident.status.toLowerCase() === "resolved";
 
             let investigatorPack = "";

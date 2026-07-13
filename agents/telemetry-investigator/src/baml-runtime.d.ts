@@ -53,38 +53,12 @@ input: ArchiveSearchReadInput;
  }
 
 export interface McpGrafanaGetAnnotationsSendStep { op: "Send";
+tool_name: "mcp/grafana/get_annotations";
 input: McpGrafanaGetAnnotationsInput;
 citations: string[];
  }
 
 export interface McpGrafanaGetAnnotationsSessionPlan { step: McpGrafanaGetAnnotationsOpenStep | McpGrafanaGetAnnotationsSendStep | McpGrafanaGetAnnotationsSearchReadStep | McpGrafanaGetAnnotationsPageReadStep | McpGrafanaGetAnnotationsFinishStep | McpGrafanaGetAnnotationsAbortStep;
-citations: string[];
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesAbortStep { op: "Abort";
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesFinishStep { op: "Finish";
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesOpenStep { op: "Open";
-tool_name: "mcp/grafana/get_dashboard_panel_queries";
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesPageReadStep { op: "PageRead";
-input: ArchivePageReadInput;
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesSearchReadStep { op: "SearchRead";
-input: ArchiveSearchReadInput;
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesSendStep { op: "Send";
-input: OpaqueJson;
-citations: string[];
- }
-
-export interface McpGrafanaGetDashboardPanelQueriesSessionPlan { step: McpGrafanaGetDashboardPanelQueriesOpenStep | McpGrafanaGetDashboardPanelQueriesSendStep | McpGrafanaGetDashboardPanelQueriesSearchReadStep | McpGrafanaGetDashboardPanelQueriesPageReadStep | McpGrafanaGetDashboardPanelQueriesFinishStep | McpGrafanaGetDashboardPanelQueriesAbortStep;
 citations: string[];
  }
 
@@ -112,6 +86,7 @@ input: ArchiveSearchReadInput;
  }
 
 export interface McpGrafanaListDatasourcesSendStep { op: "Send";
+tool_name: "mcp/grafana/list_datasources";
 input: McpGrafanaListDatasourcesInput;
 citations: string[];
  }
@@ -149,6 +124,7 @@ input: ArchiveSearchReadInput;
  }
 
 export interface McpGrafanaQueryLokiLogsSendStep { op: "Send";
+tool_name: "mcp/grafana/query_loki_logs";
 input: McpGrafanaQueryLokiLogsInput;
 citations: string[];
  }
@@ -185,6 +161,7 @@ input: ArchiveSearchReadInput;
  }
 
 export interface McpGrafanaQueryPrometheusSendStep { op: "Send";
+tool_name: "mcp/grafana/query_prometheus";
 input: McpGrafanaQueryPrometheusInput;
 citations: string[];
  }
@@ -193,70 +170,8 @@ export interface McpGrafanaQueryPrometheusSessionPlan { step: McpGrafanaQueryPro
 citations: string[];
  }
 
-export interface McpGrafanaRunPanelQueryAbortStep { op: "Abort";
- }
-
-export interface McpGrafanaRunPanelQueryFinishStep { op: "Finish";
- }
-
-export interface McpGrafanaRunPanelQueryOpenStep { op: "Open";
-tool_name: "mcp/grafana/run_panel_query";
- }
-
-export interface McpGrafanaRunPanelQueryPageReadStep { op: "PageRead";
-input: ArchivePageReadInput;
- }
-
-export interface McpGrafanaRunPanelQuerySearchReadStep { op: "SearchRead";
-input: ArchiveSearchReadInput;
- }
-
-export interface McpGrafanaRunPanelQuerySendStep { op: "Send";
-input: OpaqueJson;
-citations: string[];
- }
-
-export interface McpGrafanaRunPanelQuerySessionPlan { step: McpGrafanaRunPanelQueryOpenStep | McpGrafanaRunPanelQuerySendStep | McpGrafanaRunPanelQuerySearchReadStep | McpGrafanaRunPanelQueryPageReadStep | McpGrafanaRunPanelQueryFinishStep | McpGrafanaRunPanelQueryAbortStep;
-citations: string[];
- }
-
-export interface McpGrafanaSearchDashboardsAbortStep { op: "Abort";
- }
-
-export interface McpGrafanaSearchDashboardsFinishStep { op: "Finish";
- }
-
-export interface McpGrafanaSearchDashboardsInput { limit: number | null;
-page: number | null;
-query: string | null;
- }
-
-export interface McpGrafanaSearchDashboardsOpenStep { op: "Open";
-tool_name: "mcp/grafana/search_dashboards";
- }
-
-export interface McpGrafanaSearchDashboardsPageReadStep { op: "PageRead";
-input: ArchivePageReadInput;
- }
-
-export interface McpGrafanaSearchDashboardsSearchReadStep { op: "SearchRead";
-input: ArchiveSearchReadInput;
- }
-
-export interface McpGrafanaSearchDashboardsSendStep { op: "Send";
-input: McpGrafanaSearchDashboardsInput;
-citations: string[];
- }
-
-export interface McpGrafanaSearchDashboardsSessionPlan { step: McpGrafanaSearchDashboardsOpenStep | McpGrafanaSearchDashboardsSendStep | McpGrafanaSearchDashboardsSearchReadStep | McpGrafanaSearchDashboardsPageReadStep | McpGrafanaSearchDashboardsFinishStep | McpGrafanaSearchDashboardsAbortStep;
-citations: string[];
- }
-
 export interface MesLogSample { line: string;
 why: string;
- }
-
-export interface OpaqueJson { opaque_json: string;
  }
 
 export interface TelemetryFinding { name: string;
@@ -286,9 +201,9 @@ caveats: string[];
 
 declare global {
 
-declare function AnalyzeTelemetryEvidence(args: { incident_json: string } & { __baml_invocation_token?: string }): Promise<TelemetryInvestigatorReport>;
+declare function AnalyzeTelemetryEvidence(args: { incident_json: string; deterministic_evidence_json: string } & { __baml_invocation_token?: string }): Promise<TelemetryInvestigatorReport>;
 
-declare function DecideInvestigationAction(args: { incident_brief: string; investigation_goal: string } & { __baml_invocation_token?: string }): Promise<McpGrafanaListDatasourcesSessionPlan | McpGrafanaSearchDashboardsSessionPlan | McpGrafanaGetDashboardPanelQueriesSessionPlan | McpGrafanaRunPanelQuerySessionPlan | McpGrafanaQueryPrometheusSessionPlan | McpGrafanaQueryLokiLogsSessionPlan | McpGrafanaGetAnnotationsSessionPlan | string | null>;
+declare function DecideInvestigationAction(args: { incident_brief: string; investigation_goal: string } & { __baml_invocation_token?: string }): Promise<McpGrafanaListDatasourcesSessionPlan | McpGrafanaQueryPrometheusSessionPlan | McpGrafanaQueryLokiLogsSessionPlan | McpGrafanaGetAnnotationsSessionPlan | string | null>;
 
 }
 
@@ -655,17 +570,18 @@ export interface ToolFailure {
 
 /** Generated Step Executor bindings (function -> typed step-executor args/result). */
 
-export type StepExecutorFunctionName = "DecideInvestigationAction" | "DecideInvestigationAction__active__mcp_grafana_get_annotations" | "DecideInvestigationAction__active__mcp_grafana_get_dashboard_panel_queries" | "DecideInvestigationAction__active__mcp_grafana_list_datasources" | "DecideInvestigationAction__active__mcp_grafana_query_loki_logs" | "DecideInvestigationAction__active__mcp_grafana_query_prometheus" | "DecideInvestigationAction__active__mcp_grafana_run_panel_query" | "DecideInvestigationAction__active__mcp_grafana_search_dashboards" | "DecideInvestigationAction__entry";
+export type StepExecutorFunctionName = "DecideInvestigationAction" | "DecideInvestigationAction__active__mcp_grafana_get_annotations" | "DecideInvestigationAction__active__mcp_grafana_list_datasources" | "DecideInvestigationAction__active__mcp_grafana_query_loki_logs" | "DecideInvestigationAction__active__mcp_grafana_query_prometheus" | "DecideInvestigationAction__entry";
 
 export interface SessionContext {
-    contract_version: "session_context_v2";
+    contract_version: "session_context_v3";
     session_open: boolean;
-    status: "awaiting_open" | "just_opened" | "done";
-    last_step_op?: "open" | "send" | "read" | "finish" | "abort";
-    last_step_status?: "open" | "done" | "finished" | "aborted";
+    status: "awaiting_open" | "just_opened" | "result_ready" | "done";
+    last_step_op?: "open" | "send" | "duplicate_send" | "read" | "finish" | "abort";
+    last_step_status?: "open" | "done" | "duplicate" | "finished" | "aborted";
     last_archive_ref?: string;
     last_output_header?: string;
     last_completion?: string;
+    archives?: Array<{ archive_ref: string; header: string }>;
 }
 
 /** Last archive read op for this hop (`StepExecutorStateInput.history_context`); distinct from tool-session `SessionStepOp` in Rust provenance. */
@@ -720,12 +636,9 @@ export type StepExecutorRunResult<R = unknown> = StepExecutorRunEnvelope<R>;
 export interface StepExecutorFunctionMap {
   DecideInvestigationAction: { args: Parameters<typeof DecideInvestigationAction>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction>>; };
   DecideInvestigationAction__active__mcp_grafana_get_annotations: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_get_annotations>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_get_annotations>>; };
-  DecideInvestigationAction__active__mcp_grafana_get_dashboard_panel_queries: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_get_dashboard_panel_queries>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_get_dashboard_panel_queries>>; };
   DecideInvestigationAction__active__mcp_grafana_list_datasources: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_list_datasources>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_list_datasources>>; };
   DecideInvestigationAction__active__mcp_grafana_query_loki_logs: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_query_loki_logs>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_query_loki_logs>>; };
   DecideInvestigationAction__active__mcp_grafana_query_prometheus: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_query_prometheus>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_query_prometheus>>; };
-  DecideInvestigationAction__active__mcp_grafana_run_panel_query: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_run_panel_query>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_run_panel_query>>; };
-  DecideInvestigationAction__active__mcp_grafana_search_dashboards: { args: Parameters<typeof DecideInvestigationAction__active__mcp_grafana_search_dashboards>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__active__mcp_grafana_search_dashboards>>; };
   DecideInvestigationAction__entry: { args: Parameters<typeof DecideInvestigationAction__entry>[0] & StepExecutorStateInput; result: Awaited<ReturnType<typeof DecideInvestigationAction__entry>>; };
 }
 

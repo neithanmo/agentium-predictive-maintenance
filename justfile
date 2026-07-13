@@ -8,7 +8,7 @@ default_registry := env_var_or_default("MAINTENANCE_DEMO_REGISTRY", "ghcr.io/sem
 default_tag := env_var_or_default("MAINTENANCE_DEMO_TAG", "latest")
 default_runner_image := env_var_or_default("MAINTENANCE_DEMO_RUNNER_IMAGE", "agentium-runner:demo")
 runner_build_mode := env_var_or_default("RUNNER_BUILD_MODE", "release")
-agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.2.0")
+agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.2.2")
 agentium_os_repo := env_var_or_default("AGENTIUM_OS_REPO", "https://github.com/semiotic-agentium/agentium-os.git")
 agentium_os_ref := env_var_or_default("AGENTIUM_OS_REF", "main")
 mcp_grafana_version := env_var_or_default("MCP_GRAFANA_VERSION", "v0.14.0")
@@ -85,8 +85,16 @@ build-runner runner_image=default_runner_image mode=runner_build_mode:
           .
         ;;
       source)
+        # DOCKER_NO_CACHE=1 forces a fresh clone + recompile of AGENTIUM_OS_REF.
+        # Docker caches the `git clone` layer on the command string, not the branch
+        # HEAD, so without this it silently reuses whatever commit was cloned first
+        # and new pushes to the branch are invisible. Source mode only — release mode
+        # pins a versioned binary, so its cache is always correct.
+        nocache=()
+        [[ "${DOCKER_NO_CACHE:-0}" == "1" ]] && nocache=(--no-cache-filter web-builder --no-cache-filter builder)
         docker build -t '{{runner_image}}' \
           -f Dockerfile.runner-demo.source \
+          "${nocache[@]}" \
           --build-arg AGENTIUM_OS_REPO='{{agentium_os_repo}}' \
           --build-arg AGENTIUM_OS_REF='{{agentium_os_ref}}' \
           --build-arg MCP_GRAFANA_VERSION='{{mcp_grafana_version}}' \
@@ -163,7 +171,7 @@ nuke kind='k3d' namespace=default_namespace:
 deploy-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     just --justfile "{{justfile()}}" push-agents '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
 
-# Regen then push all demo agents, one agent at a time. CLI runs from the released agentium image; target is cluster runner.
+# Publish and deploy all demo agents, one agent at a time. CLI runs from runner image; target is cluster runner.
 push-agents namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -173,27 +181,15 @@ push-agents namespace=default_namespace secret=default_runner_secret key=default
       "agents/slack-notify"
     )
     for agent in "${agents[@]}"; do
-      echo "[push-agents] regen $agent"
-      just --justfile "{{justfile()}}" regen "$agent" '{{runner_image}}' '{{runner_url}}'
-    done
-    for agent in "${agents[@]}"; do
-      echo "[push-agents] push $agent"
+      echo "[push-agents] install $agent"
       just --justfile "{{justfile()}}" push "$agent" '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
     done
 
-# Regen one agent using the deployed agentium image. Usage: just regen agents/telemetry-investigator
+# Obsolete compatibility target. Current CLI uses `install agent` via `just push`.
 regen path runner_image=default_runner_image runner_url=runner_url:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    docker run --rm --network host \
-      --entrypoint /usr/local/bin/agentium \
-      -v "{{demo_dir}}:/work" -w /work \
-      '{{runner_image}}' \
-      regen \
-        --repository-url '{{runner_url}}/repository' \
-        --path '/work/{{path}}'
+    @echo "[regen] obsolete in current agentium CLI; use: just push {{path}}"
 
-# Push one agent using the deployed agentium image. Usage: just push agents/telemetry-investigator
+# Publish and deploy one agent using runner image. Usage: just push agents/telemetry-investigator
 push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -210,15 +206,14 @@ push path namespace=default_namespace secret=default_runner_secret key=default_r
       -v "{{demo_dir}}:/work" -w /work \
       -e RUNNER_TOKEN="$token" \
       '{{runner_image}}' \
-      push \
+      install agent \
         --repository-url '{{runner_url}}/repository' \
         --url '{{runner_url}}' \
         --runner-token "$token" \
-        --agents '/work/{{path}}'
+        --path '/work/{{path}}'
 
-# Regen then push one agent using the deployed agentium image. Usage: just regen-push agents/telemetry-investigator
+# Publish and deploy one agent using runner image. Usage: just regen-push agents/telemetry-investigator
 regen-push path namespace=default_namespace secret=default_runner_secret key=default_runner_token_key runner_image=default_runner_image runner_url=runner_url:
-    just --justfile "{{justfile()}}" regen '{{path}}' '{{runner_image}}' '{{runner_url}}'
     just --justfile "{{justfile()}}" push '{{path}}' '{{namespace}}' '{{secret}}' '{{key}}' '{{runner_image}}' '{{runner_url}}'
 
 # Trigger fault incident.
@@ -273,6 +268,13 @@ status namespace=default_namespace runner_url='http://127.0.0.1:18080':
     else
       echo "=== runner unreachable at {{runner_url}} — run: just pf-start ==="
     fi
+
+# Restart the Agentium runner StatefulSet and wait for rollout.
+restart-runner namespace=default_namespace:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kubectl -n '{{namespace}}' rollout restart statefulset/agentium-runner
+    kubectl -n '{{namespace}}' rollout status statefulset/agentium-runner --timeout=5m
 
 # Rebuild/reload images and restart workloads in cluster.
 reload kind='k3d' namespace=default_namespace:

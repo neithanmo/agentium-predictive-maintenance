@@ -1,16 +1,35 @@
 /// <reference path="./baml-runtime.d.ts" />
-import type { TelemetryInvestigatorReport, RunContext, SessionResult } from "./baml-runtime";
+/// <reference path="./tool-session.d.ts" />
+import type { TelemetryInvestigatorReport, TelemetryFinding, RunContext, SessionResult } from "./baml-runtime";
 
 // Telemetry (SCADA) investigator.
 //
-// TypeScript owns deterministic evidence coverage. Strict-schema host tools such
-// as Grafana `run_panel_query` are invoked imperatively with `openToolSession` so
-// brittle OpaqueJson payloads are never serialized by the LLM. Less brittle MES
-// and annotation gathers still use the generated step-executor so their `@N`
-// archives are materialised into the transcript for citation.
+// TypeScript owns ALL evidence gathering, deterministically. It drives the Grafana
+// MCP tool sessions itself (openToolSession → send → finish) instead of letting the
+// LLM issue Sends in a ReAct loop. Keeping the model OUT of the gather path is the
+// whole point: the old loop re-sent the full transcript (fat Prometheus blobs) every
+// round, so per-round latency ballooned 10s → 4min and blew the coordinator's 600s
+// A2A deadline. Now:
+//   - metrics come from ONE run_panel_query covering all four SCADA panels across the
+//     baseline→incident span; TS splits samples by window and computes the table;
+//   - MES logs + CMMS/incident annotations come from one Send each;
+//   - synthesis is a SINGLE bounded LLM call over pre-formatted evidence — no loop,
+//     no accumulation, constant input size.
+// The SCADA table (previous/current/delta/trend/role) is FACT computed in TS; the
+// model only writes interpretive prose (likely_cause, actions, predictive_signal).
 
 // The stepper-sim emits MES logs; Alloy promotes `service` + `log_kind` labels.
 const MES_SERVICE = "stepper-sim";
+
+const DEFAULT_MACHINE = "cvd-chamber-01";
+// Asset-history window for CMMS annotations. Separate from the incident window:
+// service records are historical evidence, not live telemetry.
+const ASSET_HISTORY_LOOKBACK_DAYS = 90;
+
+// The SCADA dashboard whose panels carry the four sensors. run_panel_query executes
+// each panel's own PromQL, so ONE call returns every sensor for a window.
+const SCADA_DASHBOARD_UID = "agentium-demo-scada";
+const SCADA_PANEL_IDS = [1, 2, 3, 4];
 
 type Incident = {
   contextId?: string;
@@ -37,6 +56,8 @@ type InvestigationRequest = {
   goal?: string;
 };
 
+type MsWindow = { startMs: number; endMs: number };
+
 function parseRequest(text: string): InvestigationRequest {
   try {
     const raw = JSON.parse(text) as unknown;
@@ -44,6 +65,15 @@ function parseRequest(text: string): InvestigationRequest {
   } catch {
     return { task: text };
   }
+}
+
+function stringField(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function incidentMachine(incident: Incident): string {
+  const labels = incident.labels ?? {};
+  return stringField(labels.machine) ?? DEFAULT_MACHINE;
 }
 
 function incidentBrief(incident: Incident): string {
@@ -71,10 +101,6 @@ function zeroTimestamp(value?: string): boolean {
   return !value || value === "0001-01-01T00:00:00Z";
 }
 
-function zeroEndsAt(endsAt?: string): boolean {
-  return zeroTimestamp(endsAt);
-}
-
 function incidentStartsAtMs(incident: Incident): number | null {
   if (zeroTimestamp(incident.startsAt)) return null;
   const parsed = Date.parse(incident.startsAt!);
@@ -85,7 +111,7 @@ function incidentWindow(incident: Incident): { startRfc3339: string; endRfc3339:
   const startsAtMs = incidentStartsAtMs(incident);
   if (startsAtMs === null) throw new Error("incident.startsAt missing or invalid");
   const startMs = startsAtMs - 30_000;
-  const effectiveEndMs = zeroEndsAt(incident.endsAt)
+  const effectiveEndMs = zeroTimestamp(incident.endsAt)
     ? startsAtMs + 5 * 60_000
     : Date.parse(incident.endsAt!);
   const endMs = effectiveEndMs + 90_000;
@@ -120,178 +146,6 @@ function annotationWindows(incident: Incident): {
   return { cmmsFromMs, cmmsToMs, incidentFromMs, incidentToMs };
 }
 
-function stringField(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-const DEFAULT_MACHINE = "cvd-chamber-01";
-// Asset-history window for CMMS annotations. This is intentionally separate from
-// the incident window: service records are historical evidence, not live telemetry.
-const ASSET_HISTORY_LOOKBACK_DAYS = 90;
-
-// PageRead limits per tool. Dashboard panel batches return all SCADA sensors for
-// one window in a single archive; Loki/annotations need enough depth to surface
-// relevant lines. This is the single source of truth — the BAML prompt defers to
-// the limit stated in each delegated goal.
-const PANEL_PAGE_READ_LIMIT = 120;
-const LOG_PAGE_READ_LIMIT = 120;
-
-function incidentMachine(incident: Incident): string {
-  const labels = incident.labels ?? {};
-  return stringField(labels.machine) ?? DEFAULT_MACHINE;
-}
-
-// Build the delegated investigation goal: a precise, deterministic checklist the
-// planner (`DecideInvestigationAction`) must satisfy. TypeScript computes the exact
-// sensor selectors and time windows here (removing window-math ambiguity from the
-// LLM); the planner decides the tool ops and — crucially — must PageRead each Send
-// so the archives materialise for synthesis to read and cite.
-type GatherWorkItem = {
-  id: string;
-  toolName: "mcp/grafana/run_panel_query" | "mcp/grafana/query_prometheus" | "mcp/grafana/query_loki_logs" | "mcp/grafana/get_annotations";
-  signature: string;
-  pageReadLimit: number;
-  goal: string;
-};
-
-type PanelSensorSummary = {
-  sensor: string;
-  panelId: number;
-  panelTitle: string;
-  query: string;
-  unit: string;
-  n: number;
-  min: number;
-  max: number;
-  first: number;
-  last: number;
-  avg: number;
-  startTs: number;
-  endTs: number;
-};
-
-type PanelWindowSummary = {
-  dashboardUid: string;
-  timeRange?: unknown;
-  sensors: Record<string, PanelSensorSummary>;
-  missingSensors: string[];
-};
-
-type DeterministicEvidenceRecord = {
-  id: string;
-  toolName: string;
-  ok: boolean;
-  input: Record<string, unknown>;
-  summary?: PanelWindowSummary;
-  error?: string;
-};
-
-function buildGatherWorkItems(incident: Incident, coordinatorGoal?: string): GatherWorkItem[] {
-  const machine = incidentMachine(incident);
-  const inc = incidentWindow(incident);
-  const base = baselineWindow(incident);
-  const machineTag = `machine=${machine}`;
-  const ann = annotationWindows(incident);
-  const mesLogql = `{service="${MES_SERVICE}", log_kind="mes"} | json`;
-  const common = [
-    `Incident: ${incident.alertName ?? "GrafanaAlert"} on ${machine}.`,
-    `INCIDENT window: ${inc.startRfc3339} … ${inc.endRfc3339}`,
-    `BASELINE window: ${base.startRfc3339} … ${base.endRfc3339}`,
-    coordinatorGoal && coordinatorGoal.trim().length > 0 ? `Coordinator context: ${coordinatorGoal.trim()}` : undefined,
-  ].filter((line): line is string => typeof line === "string");
-
-  const panelGoal = (id: string, startTime: string, endTime: string, windowName: string): GatherWorkItem => {
-    const opaquePayload = {
-      dashboardUid: "agentium-demo-scada",
-      panelIds: [1, 2, 3, 4],
-      datasourceUid: "prometheus",
-      datasourceType: "prometheus",
-      start: startTime,
-      end: endTime,
-    };
-    return {
-      id,
-      toolName: "mcp/grafana/run_panel_query",
-      signature: `run_panel_query|agentium-demo-scada|1,2,3,4|${startTime}|${endTime}`,
-      pageReadLimit: PANEL_PAGE_READ_LIMIT,
-      goal: [
-        ...common,
-        "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus directly. Do not choose Loki or annotations.",
-        `Open mcp/grafana/run_panel_query, Send this exact OpaqueJson input, PageRead last_archive_ref with offset=0 limit=${PANEL_PAGE_READ_LIMIT}, then Finish:`,
-        `- opaque_json: ${JSON.stringify(opaquePayload)}`,
-        "This single dashboard-panel query covers all four SCADA sensor panels:",
-        "- panel 1: chamber temperature",
-        "- panel 2: coolant flow",
-        "- panel 3: vibration",
-        "- panel 4: chamber pressure",
-        `Purpose: ${windowName} SCADA panel evidence for ${id}.`,
-      ].join("\n"),
-    };
-  };
-
-  const items: GatherWorkItem[] = [];
-  items.push(panelGoal("scada:panel:incident", inc.startRfc3339, inc.endRfc3339, "incident-window"));
-  items.push(panelGoal("scada:panel:baseline", base.startRfc3339, base.endRfc3339, "baseline-window"));
-
-  items.push({
-    id: "mes:loki:incident",
-    toolName: "mcp/grafana/query_loki_logs",
-    signature: `loki|${mesLogql}|${inc.startRfc3339}|${inc.endRfc3339}|10|backward`,
-    pageReadLimit: LOG_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus. Do not choose annotations.",
-      `Open mcp/grafana/query_loki_logs, Send this exact input, PageRead last_archive_ref with offset=0 limit=${LOG_PAGE_READ_LIMIT}, then Finish:`,
-      `- datasourceUid: loki`,
-      `- logql: ${mesLogql}`,
-      `- queryType: range`,
-      `- startRfc3339: ${inc.startRfc3339}`,
-      `- endRfc3339: ${inc.endRfc3339}`,
-      `- limit: 10`,
-      `- direction: backward`,
-      "Purpose: incident-window MES log evidence.",
-    ].join("\n"),
-  });
-
-  items.push({
-    id: "annotations:cmms",
-    toolName: "mcp/grafana/get_annotations",
-    signature: `annotations|kind=cmms,${machineTag}|${ann.cmmsFromMs}|${ann.cmmsToMs}|20`,
-    pageReadLimit: LOG_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus. Do not choose Loki.",
-      `Open mcp/grafana/get_annotations, Send this exact input, PageRead last_archive_ref with offset=0 limit=${LOG_PAGE_READ_LIMIT}, then Finish:`,
-      `- tags: kind=cmms, ${machineTag}`,
-      `- from: ${ann.cmmsFromMs}`,
-      `- to: ${ann.cmmsToMs}`,
-      `- limit: 20`,
-      `- matchAny: false`,
-      "Purpose: maintenance/CMMS asset history.",
-    ].join("\n"),
-  });
-
-  items.push({
-    id: "annotations:incident-window",
-    toolName: "mcp/grafana/get_annotations",
-    signature: `annotations|agentium-demo,${machineTag}|${ann.incidentFromMs}|${ann.incidentToMs}|20`,
-    pageReadLimit: LOG_PAGE_READ_LIMIT,
-    goal: [
-      ...common,
-      "SINGLE WORK ITEM MODE: execute EXACTLY ONE tool session for this one item, then Finish. Do not choose Prometheus. Do not choose Loki.",
-      `Open mcp/grafana/get_annotations, Send this exact input, PageRead last_archive_ref with offset=0 limit=${LOG_PAGE_READ_LIMIT}, then Finish:`,
-      `- tags: agentium-demo, ${machineTag}`,
-      `- from: ${ann.incidentFromMs}`,
-      `- to: ${ann.incidentToMs}`,
-      `- limit: 20`,
-      `- matchAny: false`,
-      "Purpose: incident/window annotation evidence, including incident=<id> tag if present.",
-    ].join("\n"),
-  });
-
-  return items;
-}
-
 function truncateLine(line: string): string {
   return line.length > 200 ? `${line.slice(0, 197)}...` : line;
 }
@@ -304,15 +158,16 @@ function truncateBeforeCitation(text: string): string {
   return body.length > maxBodyLength ? `${body.slice(0, maxBodyLength)}...${citation}` : text;
 }
 
+// --- Deterministic tool-session driver -----------------------------------------
+//
+// One Send per tool call, driven by TS. The runtime owns the Open/Finish lifecycle
+// around the handle; we open, fire exactly ONE Send, drain the stream, and finish.
+// No LLM planner, no @N ledger, no per-round transcript growth.
 const TOOL_DEADLINE_MS = 90_000;
 const SESSION_STALL_MS = 30_000;
 
-async function runSingleSendSession(
-  toolName: string,
-  openInput: Record<string, unknown>,
-  sendInput: Record<string, unknown>,
-): Promise<unknown> {
-  let session = await openToolSession(toolName, openInput);
+async function runSingleSend(toolName: string, sendInput: Record<string, unknown>): Promise<unknown> {
+  let session: ToolSessionHandle | null = await openToolSession(toolName, {});
   try {
     await session.send(sendInput);
     const startedAt = Date.now();
@@ -331,322 +186,348 @@ async function runSingleSendSession(
         }
         if (status === "error") throw new Error(JSON.stringify(obj.error ?? obj));
         await session.finish();
-        session = null as unknown as typeof session;
+        session = null;
         return "output" in obj ? obj.output : next;
       }
       await session.finish();
-      session = null as unknown as typeof session;
+      session = null;
       return next;
     }
   } catch (error) {
     if (session) {
-      try { await session.abort(error instanceof Error ? error.message : String(error)); } catch {}
+      try { await session.abort(error instanceof Error ? error.message : String(error)); } catch { /* best-effort */ }
     }
     throw error;
   }
 }
 
-function panelPayloadForItem(item: GatherWorkItem): Record<string, unknown> | undefined {
-  if (item.toolName !== "mcp/grafana/run_panel_query") return undefined;
-  const [, dashboardUid, panelIdsCsv, start, end] = item.signature.split("|");
-  if (!dashboardUid || !panelIdsCsv || !start || !end) return undefined;
-  return {
-    dashboardUid,
-    panelIds: panelIdsCsv.split(",").map((id) => Number(id)).filter((id) => Number.isFinite(id)),
-    queryIndex: 0,
-    start,
-    end,
-    datasourceUid: "prometheus",
-    datasourceType: "prometheus",
-    variables: {},
-  };
-}
-
+// MCP tool results wrap their payload as { content: [{ text: "<json>" }] }. Pull the
+// first text part; fall back to a raw string / stringified object.
 function mcpTextOutput(output: unknown): string | undefined {
+  if (typeof output === "string") return output.length > 0 ? output : undefined;
   if (!output || typeof output !== "object") return undefined;
   const content = (output as { content?: unknown }).content;
-  if (!Array.isArray(content)) return undefined;
-  return content
-    .map((part) => (part && typeof part === "object" ? (part as { text?: unknown }).text : undefined))
-    .find((value): value is string => typeof value === "string" && value.length > 0);
+  if (Array.isArray(content)) {
+    const text = content
+      .map((part) => (part && typeof part === "object" ? (part as { text?: unknown }).text : undefined))
+      .find((value): value is string => typeof value === "string" && value.length > 0);
+    if (text) return text;
+  }
+  return undefined;
+}
+
+function bodyText(output: unknown): string | undefined {
+  return mcpTextOutput(output) ?? (output && typeof output === "object" ? JSON.stringify(output) : undefined);
 }
 
 function mcpOutputError(output: unknown): string | undefined {
   if (!output || typeof output !== "object") return undefined;
-  const obj = output as { is_error?: unknown };
-  if (obj.is_error !== true) return undefined;
+  if ((output as { is_error?: unknown }).is_error !== true) return undefined;
   return mcpTextOutput(output) ?? "tool returned is_error=true";
 }
 
-const PANEL_SENSOR_INFO: Record<string, { sensor: string; unit: string }> = {
-  "1": { sensor: "temperature_celsius", unit: "°C" },
-  "2": { sensor: "coolant_flow_lpm", unit: "L/min" },
-  "3": { sensor: "vibration_mm_s", unit: "mm/s" },
-  "4": { sensor: "pressure_kpa", unit: "kPa" },
+// --- SCADA table (TS-owned) ----------------------------------------------------
+//
+// The metrics[] table is FACT, not interpretation: every value comes from the
+// run_panel_query samples TS gathered. We build it in TS because synthesis is
+// non-deterministic about the table — grok has emitted metrics:[] while correctly
+// citing the same numbers in prose. TS-owned means the table always mirrors the
+// samples, is never dropped, and never carries a wrong trend direction.
+type ScadaSensorSpec = { name: string; metric: string; unit: string };
+const SCADA_SENSORS: ScadaSensorSpec[] = [
+  { name: "temperature_celsius", metric: "scada_chamber_temperature_celsius", unit: "°C" },
+  { name: "vibration_mm_s", metric: "scada_vibration_velocity_mm_s", unit: "mm/s" },
+  { name: "pressure_kpa", metric: "scada_chamber_pressure_kpa", unit: "kPa" },
+  { name: "coolant_flow_lpm", metric: "scada_coolant_flow_lpm", unit: "L/min" },
+];
+
+// Deviation bands, relative to baseline. Root = the non-alerting sensor most off-band
+// once it clears ROOT_REL; CORR_REL sorts the rest into correlated vs normal; TREND_REL
+// is the flat deadband so sub-noise wiggle does not read as a move.
+const ROOT_REL = 0.08;
+const CORR_REL = 0.05;
+const TREND_REL = 0.03;
+
+// The sensor the alert fired on = the symptom candidate, from the alert name.
+function alertingSensorName(incident: Incident): string {
+  const alert = (incident.alertName ?? "").toLowerCase();
+  if (alert.includes("vibration")) return "vibration_mm_s";
+  if (alert.includes("pressure")) return "pressure_kpa";
+  return "temperature_celsius"; // thermal demo default (HighChamberTemperature)
+}
+
+function average(xs: number[]): number {
+  return xs.reduce((sum, x) => sum + x, 0) / xs.length;
+}
+
+// Prometheus timestamps come back in seconds (10-digit); tolerate ms too.
+function toMs(ts: number): number {
+  return ts < 1e12 ? ts * 1000 : ts;
+}
+
+// Parse a run_panel_query result body into per-sensor [tsMs, value] samples.
+// Shape: { results: { "<panelId>": { results: [ { metric: {__name__, machine}, values: [[ts,"val"],…] } ] } } }.
+// Sensor identity comes from metric.__name__ (authoritative), NOT the panel id.
+function parsePanelSamples(body: string, machine: string): Map<string, Array<[number, number]>> {
+  const bySensor = new Map<string, Array<[number, number]>>();
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return bySensor; }
+  const panels = parsed && typeof parsed === "object" && (parsed as { results?: unknown }).results
+    && typeof (parsed as { results?: unknown }).results === "object"
+    ? (parsed as { results: Record<string, unknown> }).results
+    : {};
+  for (const panel of Object.values(panels)) {
+    const series = panel && typeof panel === "object" ? (panel as { results?: unknown }).results : undefined;
+    if (!Array.isArray(series)) continue;
+    for (const s of series) {
+      if (!s || typeof s !== "object") continue;
+      const metric = (s as { metric?: { __name__?: unknown; machine?: unknown } }).metric ?? {};
+      const name = typeof metric.__name__ === "string" ? metric.__name__ : undefined;
+      const spec = SCADA_SENSORS.find((x) => x.metric === name);
+      if (!spec) continue;
+      if (typeof metric.machine === "string" && metric.machine !== machine) continue;
+      const values = (s as { values?: unknown }).values;
+      if (!Array.isArray(values)) continue;
+      const arr = bySensor.get(spec.name) ?? [];
+      for (const pair of values) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const ts = Number(pair[0]);
+        const val = Number(pair[1]);
+        if (Number.isFinite(ts) && Number.isFinite(val)) arr.push([toMs(ts), val]);
+      }
+      bySensor.set(spec.name, arr);
+    }
+  }
+  return bySensor;
+}
+
+type SensorStat = {
+  spec: ScadaSensorSpec;
+  previous?: number;      // baseline-window average
+  current?: number;       // incident-window extreme furthest from baseline (peak or trough)
+  rel?: number;           // relative deviation vs baseline
+  incidentSpanMs?: number; // how long the incident-window evidence spans
 };
 
-function roundMetric(value: number): number {
-  return Math.round(value * 1000) / 1000;
+// Split each sensor's samples into baseline vs incident windows and reduce to the
+// representative previous/current values. Samples in the gap between the two windows
+// (one span, one call) are simply ignored.
+function computeSensorStats(bySensor: Map<string, Array<[number, number]>>, inc: MsWindow, base: MsWindow): SensorStat[] {
+  return SCADA_SENSORS.map((spec): SensorStat | undefined => {
+    const samples = bySensor.get(spec.name) ?? [];
+    const baseVals = samples.filter(([t]) => t >= base.startMs && t <= base.endMs).map(([, v]) => v);
+    const incPairs = samples.filter(([t]) => t >= inc.startMs && t <= inc.endMs);
+    const incVals = incPairs.map(([, v]) => v);
+    if (baseVals.length === 0 && incVals.length === 0) return undefined;
+    const previous = baseVals.length ? average(baseVals) : undefined;
+    let current: number | undefined;
+    if (incVals.length) {
+      const lo = Math.min(...incVals);
+      const hi = Math.max(...incVals);
+      current = previous === undefined
+        ? hi
+        : Math.abs(hi - previous) >= Math.abs(lo - previous) ? hi : lo;
+    }
+    const rel = previous !== undefined && current !== undefined && previous !== 0
+      ? (current - previous) / Math.abs(previous)
+      : undefined;
+    const incTs = incPairs.map(([t]) => t);
+    const incidentSpanMs = incTs.length >= 2 ? Math.max(...incTs) - Math.min(...incTs) : undefined;
+    return { spec, previous, current, rel, incidentSpanMs };
+  }).filter((r): r is SensorStat => r !== undefined);
 }
 
-function summarizePanelOutput(output: unknown): PanelWindowSummary {
-  const text = mcpTextOutput(output);
-  if (!text) throw new Error("run_panel_query returned no text content");
-  const parsed = JSON.parse(text) as { dashboardUid?: unknown; results?: unknown; timeRange?: unknown };
-  const panels = parsed.results && typeof parsed.results === "object" ? parsed.results as Record<string, unknown> : {};
-  const sensors: Record<string, PanelSensorSummary> = {};
-  const missingSensors: string[] = [];
+// Build the SCADA table deterministically. Root = the most off-band NON-alerting
+// sensor once it clears ROOT_REL; otherwise the alerting sensor is its own root.
+// baseline = previous (baseline avg); incident_peak = current (incident extreme);
+// delta_summary = pre-formatted magnitude + %, with the time span the change was
+// observed over. trend/role are host-owned tags.
+function buildMetricsTable(stats: SensorStat[], incident: Incident): TelemetryFinding[] {
+  if (stats.length === 0) return [];
+  const machine = incidentMachine(incident);
+  const alerting = alertingSensorName(incident);
 
-  for (const [panelKey, info] of Object.entries(PANEL_SENSOR_INFO)) {
-    const panel = panels[panelKey] && typeof panels[panelKey] === "object" ? panels[panelKey] as Record<string, unknown> : undefined;
-    const series = Array.isArray(panel?.results) ? panel.results : [];
-    const values = series.flatMap((entry) => {
-      if (!entry || typeof entry !== "object") return [] as Array<[number, number]>;
-      const rawValues = (entry as { values?: unknown }).values;
-      if (!Array.isArray(rawValues)) return [] as Array<[number, number]>;
-      return rawValues.flatMap((raw) => {
-        if (!Array.isArray(raw) || raw.length < 2) return [] as Array<[number, number]>;
-        const ts = Number(raw[0]);
-        const value = Number(raw[1]);
-        return Number.isFinite(ts) && Number.isFinite(value) ? [[ts, value] as [number, number]] : [];
-      });
-    });
+  const rootCandidate = stats
+    .filter((r) => r.spec.name !== alerting && r.rel !== undefined)
+    .sort((a, b) => Math.abs(b.rel as number) - Math.abs(a.rel as number))[0];
+  const rootName = rootCandidate && Math.abs(rootCandidate.rel as number) >= ROOT_REL
+    ? rootCandidate.spec.name
+    : alerting;
 
-    if (values.length === 0) {
-      missingSensors.push(info.sensor);
-      continue;
+  const fmt = (v: number | undefined, unit: string) => (v === undefined ? "n/a" : `${v.toFixed(2)} ${unit}`);
+
+  return stats.map(({ spec, previous, current, rel, incidentSpanMs }) => {
+    const trend = rel === undefined ? "unknown" : rel > TREND_REL ? "rising" : rel < -TREND_REL ? "falling" : "flat";
+    let role: string;
+    if (spec.name === rootName) role = "root";
+    else if (spec.name === alerting) role = "symptom";
+    else if (rel !== undefined && Math.abs(rel) >= CORR_REL) role = "correlated";
+    else role = "normal";
+
+    let delta_summary: string;
+    if (previous !== undefined && current !== undefined) {
+      const d = current - previous;
+      const pct = rel === undefined ? "" : ` (${rel >= 0 ? "+" : ""}${(rel * 100).toFixed(1)}%)`;
+      const over = incidentSpanMs !== undefined ? ` · ~${(incidentSpanMs / 60000).toFixed(1)}m` : "";
+      delta_summary = `${d >= 0 ? "+" : ""}${d.toFixed(2)} ${spec.unit}${pct}${over}`;
+    } else {
+      delta_summary = "insufficient window coverage";
     }
 
-    const nums = values.map(([, value]) => value);
-    const timestamps = values.map(([ts]) => ts);
-    const avg = nums.reduce((sum, value) => sum + value, 0) / nums.length;
-    sensors[info.sensor] = {
-      sensor: info.sensor,
-      panelId: Number(panelKey),
-      panelTitle: typeof panel?.panelTitle === "string" ? panel.panelTitle : info.sensor,
-      query: typeof panel?.query === "string" ? panel.query : "n/a",
-      unit: info.unit,
-      n: nums.length,
-      min: roundMetric(Math.min(...nums)),
-      max: roundMetric(Math.max(...nums)),
-      first: roundMetric(nums[0]),
-      last: roundMetric(nums[nums.length - 1]),
-      avg: roundMetric(avg),
-      startTs: Math.min(...timestamps),
-      endTs: Math.max(...timestamps),
+    return {
+      name: spec.name,
+      query: `${spec.metric}{machine="${machine}"}`,
+      baseline: fmt(previous, spec.unit),      // previous
+      incident_peak: fmt(current, spec.unit),  // current
+      delta_summary,
+      trend,
+      role,
     };
-  }
-
-  return {
-    dashboardUid: typeof parsed.dashboardUid === "string" ? parsed.dashboardUid : "n/a",
-    timeRange: parsed.timeRange,
-    sensors,
-    missingSensors,
-  };
-}
-
-async function gatherPanelQueryDeterministically(item: GatherWorkItem): Promise<DeterministicEvidenceRecord> {
-  const payload = panelPayloadForItem(item);
-  if (!payload) throw new Error(`${item.id}: invalid panel work item signature`);
-  // Direct host-tool sessions send raw MCP params. The generated BAML OpaqueJson
-  // wrapper is only for LLM step-executor transport; passing {opaque_json: ...}
-  // here makes Grafana MCP see no top-level panelIds.
-  const output = await runSingleSendSession(item.toolName, {}, payload);
-  const error = mcpOutputError(output);
-  if (error) throw new Error(error);
-  const summary = summarizePanelOutput(output);
-  if (summary.missingSensors.length > 0) throw new Error(`run_panel_query missing sensor values: ${summary.missingSensors.join(", ")}`);
-  return { id: item.id, toolName: item.toolName, ok: true, input: payload, summary };
-}
-
-function deterministicEvidenceJson(records: DeterministicEvidenceRecord[]): string {
-  return JSON.stringify({
-    scada_panel_evidence: records.map((record) => ({
-      id: record.id,
-      ok: record.ok,
-      citation: `deterministic:${record.id}`,
-      input: record.input,
-      summary: record.summary,
-      error: record.error,
-    })),
   });
 }
 
-function analyzeTelemetryEvidenceWithDeterministicInput(args: {
+// --- Evidence for synthesis ----------------------------------------------------
+//
+// Per-archive body cap; keeps the (single) synthesis prompt bounded. Trims on a
+// record/array/line boundary so the kept prefix stays parseable.
+const MAX_ARCHIVE_BODY_CHARS = 32_000;
+
+function clampArchiveBody(body: string): string {
+  if (body.length <= MAX_ARCHIVE_BODY_CHARS) return body;
+  const head = body.slice(0, MAX_ARCHIVE_BODY_CHARS);
+  const boundary = Math.max(head.lastIndexOf("},"), head.lastIndexOf("}]"), head.lastIndexOf("\n"));
+  const kept = boundary > 0 ? head.slice(0, boundary + 1) : head;
+  return `${kept} …(${body.length - kept.length} more chars truncated)`;
+}
+
+// --- MES log parsing -----------------------------------------------------------
+//
+// Loki returns { data: [ { timestamp, line: "<json>", labels } ] } where each `line`
+// is itself a JSON MES record. We parse it in TS and hand synthesis a COMPACT,
+// human-readable line per record (step · temp · coolant · state · lot/recipe) so the
+// report bullet reads clean — never a sliced raw-JSON blob. Synthesis still selects
+// which lines are evidence and writes the `why`.
+function formatMesFields(o: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (typeof o.step === "string") parts.push(`step=${o.step}`);
+  if (typeof o.chamber_temp_c === "number") parts.push(`temp=${o.chamber_temp_c}°C`);
+  if (typeof o.coolant_flow_lpm === "number") parts.push(`coolant=${o.coolant_flow_lpm} L/min`);
+  if (typeof o.state === "string") parts.push(`state=${o.state}`);
+  const ctx: string[] = [];
+  if (typeof o.wafer_lot === "string") ctx.push(String(o.wafer_lot));
+  if (typeof o.recipe === "string") ctx.push(String(o.recipe));
+  const suffix = ctx.length > 0 ? ` (${ctx.join(", ")})` : "";
+  return parts.length > 0 ? `${parts.join(" · ")}${suffix}` : "";
+}
+
+// Parse a Loki response body into compact MES lines, in the order returned.
+function parseMesLines(lokiBody: string): string[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(lokiBody); } catch { return []; }
+  const data = parsed && typeof parsed === "object" ? (parsed as { data?: unknown }).data : undefined;
+  if (!Array.isArray(data)) return [];
+  const lines: string[] = [];
+  for (const entry of data) {
+    const raw = entry && typeof entry === "object" ? (entry as { line?: unknown }).line : undefined;
+    if (typeof raw !== "string") continue;
+    let fields: Record<string, unknown> | undefined;
+    try { fields = JSON.parse(raw.trim()) as Record<string, unknown>; } catch { fields = undefined; }
+    if (fields && typeof fields.log_kind === "string" && fields.log_kind !== "mes") continue;
+    const line = fields ? formatMesFields(fields) : "";
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+// Safety net: if synthesis echoed a raw MES JSON line anyway, compact it here so the
+// report bullet is never a sliced JSON blob. Non-MES lines pass through untouched
+// (and are NOT length-truncated — the pre-parsed compact form is already short).
+function cleanMesLine(line: string): string {
+  const t = line.trim();
+  if (t.startsWith("{") && t.includes("log_kind")) {
+    try {
+      const compact = formatMesFields(JSON.parse(t) as Record<string, unknown>);
+      if (compact) return compact;
+    } catch { /* not parseable (e.g. mid-JSON slice) — fall through to the raw line */ }
+  }
+  return line;
+}
+
+// Serialise gathered evidence into the deterministic_evidence_json the synthesis
+// prompt reads. SCADA is handed over PRE-SUMMARISED (per-sensor previous/current/
+// delta/trend/role) so the model grounds likely_cause on real numbers without any
+// raw metric JSON; MES + annotation bodies are passed raw (clamped) for the model
+// to pull representative lines / records from.
+function buildEvidenceJson(args: {
+  inc: MsWindow;
+  base: MsWindow;
+  metrics: TelemetryFinding[];
+  mesLines?: string[];
+  lokiBody?: string;
+  cmmsBody?: string;
+  incidentAnnBody?: string;
+}): string {
+  const archives: Array<Record<string, unknown>> = [];
+  archives.push({
+    ref: "@scada",
+    tool: "run_panel_query",
+    sensor: "all",
+    window: "incident+baseline",
+    query: `dashboard ${SCADA_DASHBOARD_UID} panels ${SCADA_PANEL_IDS.join(",")}`,
+    body: JSON.stringify({
+      note: "Host-built per-sensor SCADA summary (previous=baseline, current=incident, delta, trend, role). The host renders this table verbatim — do NOT rebuild metrics[]. Use it to reason about the ROOT sensor vs the alerting symptom.",
+      sensors: args.metrics,
+    }),
+  });
+  // MES: prefer the TS-parsed compact lines (clean, ready to quote); fall back to the
+  // raw Loki body only if parsing found nothing (format drift / empty).
+  const mesBody = args.mesLines && args.mesLines.length > 0
+    ? JSON.stringify({ note: "Pre-parsed MES log lines — copy one verbatim into mes_samples.line; do NOT emit raw JSON.", mes_lines: args.mesLines })
+    : (args.lokiBody ? clampArchiveBody(args.lokiBody) : undefined);
+  if (mesBody) archives.push({ ref: "@mes", tool: "query_loki_logs", sensor: "n/a", window: "incident", query: "MES logs", body: mesBody });
+  if (args.cmmsBody) archives.push({ ref: "@cmms", tool: "get_annotations", sensor: "n/a", window: "history", query: "kind=cmms", body: clampArchiveBody(args.cmmsBody) });
+  if (args.incidentAnnBody) archives.push({ ref: "@ann", tool: "get_annotations", sensor: "n/a", window: "incident", query: "agentium-demo", body: clampArchiveBody(args.incidentAnnBody) });
+  return JSON.stringify({
+    incident_window: { startMs: args.inc.startMs, endMs: args.inc.endMs },
+    baseline_window: { startMs: args.base.startMs, endMs: args.base.endMs },
+    archives,
+  });
+}
+
+function analyzeTelemetryEvidenceCompatInput(args: {
   incident_json: string;
   deterministic_evidence_json: string;
 }): Promise<TelemetryInvestigatorReport> {
   return (AnalyzeTelemetryEvidence as unknown as (input: typeof args) => Promise<TelemetryInvestigatorReport>)(args);
 }
 
-// Deterministic guardrails over the LLM synthesis: bound evidence line lengths,
-// ensure the machine id is always grounded in the incident envelope rather than
-// hallucinated, and surface any gather shortfall as a leading caveat so a partial
-// report is never mistaken for a complete one.
-type RuntimeHop = {
-  status?: unknown;
-  tool_name?: unknown;
-  output?: unknown;
-  archive_ref?: unknown;
-  result?: unknown;
-  step?: unknown;
-  op?: unknown;
-  input?: unknown;
-};
-
-function asHop(step: unknown): RuntimeHop | undefined {
-  return step && typeof step === "object" ? (step as RuntimeHop) : undefined;
-}
-
-function outputString(step: unknown): string | undefined {
-  const output = asHop(step)?.output;
-  return typeof output === "string" ? output : undefined;
-}
-
-function outputHeader(step: unknown): string | undefined {
-  return outputString(step)?.split("\n", 1)[0];
-}
-
-function archiveRefFromStep(step: unknown): string | undefined {
-  const ref = asHop(step)?.archive_ref;
-  return typeof ref === "string" && ref.length > 0 ? ref : undefined;
-}
-
-function stepOp(step: unknown): string | undefined {
-  const hop = asHop(step);
-  if (!hop) return undefined;
-  const maybeStep = hop.step;
-  const opSource = maybeStep && typeof maybeStep === "object" ? (maybeStep as RuntimeHop) : hop;
-  const op = opSource.op;
-  if (typeof op === "string") return op;
-
-  if (hop.status === "open" && typeof hop.tool_name === "string") return "Open";
-  if (hop.status === "finished") return "Finish";
-  if (hop.status === "aborted") return "Abort";
-  if (hop.status === "done" && typeof hop.output === "string") {
-    return hop.output.includes("cat -n @") ? "PageRead" : "Send";
-  }
-  return typeof hop.status === "string" ? hop.status : undefined;
-}
-
-function sendToolName(step: unknown): string | undefined {
-  const hop = asHop(step);
-  if (!hop) return undefined;
-  const maybeStep = hop.step;
-  const opSource = maybeStep && typeof maybeStep === "object" ? (maybeStep as RuntimeHop) : hop;
-  const toolName = opSource.tool_name;
-  return typeof toolName === "string" ? toolName : undefined;
-}
-
-function envelopeToolName(steps: unknown[]): string | undefined {
-  return steps.map(sendToolName).find((tool): tool is string => typeof tool === "string");
-}
-
-function resultText(step: unknown): string | undefined {
-  const content = (asHop(step)?.result as { content?: unknown } | null | undefined)?.content;
-  if (!Array.isArray(content)) return undefined;
-  return content
-    .map((part) => (part && typeof part === "object" ? (part as { text?: unknown }).text : undefined))
-    .find((text): text is string => typeof text === "string" && text.length > 0);
-}
-
-function firstSendHeader(steps: unknown[]): string | undefined {
-  return steps.map(outputHeader).find((header): header is string => typeof header === "string" && header.includes(":Send("));
-}
-
-function headerArg(header: string | undefined, key: string): string | undefined {
-  if (!header) return undefined;
-  const match = header.match(new RegExp(`${key}=\\"([^\\"]+)\\"`));
-  return match?.[1];
-}
-
-function expectedPrometheusSignals(item: GatherWorkItem): { metric: string; machine: string; endTime: string } | undefined {
-  if (item.toolName !== "mcp/grafana/query_prometheus") return undefined;
-  const [, expr, , endTime] = item.signature.split("|");
-  const metric = expr?.match(/^([^{}]+)/)?.[1];
-  const machine = expr?.match(/machine="([^"]+)"/)?.[1];
-  return metric && machine && endTime ? { metric, machine, endTime } : undefined;
-}
-
-function prometheusSoftCheck(steps: unknown[], item: GatherWorkItem): boolean | undefined {
-  const expected = expectedPrometheusSignals(item);
-  if (!expected) return undefined;
-  const header = firstSendHeader(steps);
-  const body = steps.map(resultText).find((text): text is string => typeof text === "string");
-  if (!header || !body) return undefined;
-  return headerArg(header, "endTime") === expected.endTime
-    && body.includes(`"__name__":"${expected.metric}"`)
-    && body.includes(`"machine":"${expected.machine}"`);
-}
-
-function normalizedSendHeader(steps: unknown[]): string | undefined {
-  const header = firstSendHeader(steps);
-  return header?.replace(/^@\d+\s*·\s*/, "");
-}
-
-// Best-effort identity only. Runtime headers truncate query args and omit some
-// inputs, so never use this for strict coverage matching.
-function reconstructSignature(steps: unknown[]): string | undefined {
-  return normalizedSendHeader(steps);
-}
-
-function envelopeStepSummary(steps: unknown[]): string {
-  const ops = steps.map(stepOp).filter((op): op is string => typeof op === "string");
-  return ops.length > 0 ? ops.join("→") : "n/a";
-}
-
-function envelopeArchiveRef(envelope: { steps?: unknown[] }): string | undefined {
-  const steps = Array.isArray(envelope.steps) ? envelope.steps : [];
-  for (let i = steps.length - 1; i >= 0; i -= 1) {
-    const ref = archiveRefFromStep(steps[i]);
-    if (ref) return ref;
-  }
-  return undefined;
-}
-
-function envelopeHasPageRead(steps: unknown[], archiveRef?: string): boolean {
-  return steps.some((step) => {
-    const output = outputString(step);
-    if (!output) return false;
-    return archiveRef ? output.includes(`cat -n ${archiveRef}`) || output.includes("cat -n @") : output.includes("cat -n @");
-  });
-}
-
-function envelopeLooksLikeExpectedWork(steps: unknown[], item: GatherWorkItem): boolean {
-  const openedTool = envelopeToolName(steps);
-  const archiveRef = envelopeArchiveRef({ steps });
-  const hasRead = envelopeHasPageRead(steps, archiveRef);
-  if (openedTool !== item.toolName) return false;
-  if (!archiveRef || !hasRead) return false;
-
-  const softPromCheck = prometheusSoftCheck(steps, item);
-  if (softPromCheck === false) console.warn(`gather ${item.id}: Prometheus soft-check mismatch header=${firstSendHeader(steps) ?? "n/a"}`);
-  return true;
-}
-
+// Guardrails over LLM synthesis: bound evidence line lengths, ground the machine id
+// in the incident envelope, install the TS-owned SCADA table, and surface any gather
+// shortfall as a leading caveat so a partial report is never mistaken for complete.
 function normalizeReport(
   report: TelemetryInvestigatorReport,
   incident: Incident,
+  deterministicMetrics: TelemetryFinding[],
   gatherNote?: string,
 ): TelemetryInvestigatorReport {
   const caveats = report.caveats ?? [];
-  const next: TelemetryInvestigatorReport = {
+  return {
     ...report,
     machine: report.machine && report.machine !== "n/a" ? report.machine : incidentMachine(incident),
     mes_samples: (report.mes_samples ?? []).map((sample) => ({
       ...sample,
-      line: truncateLine(sample.line),
+      line: cleanMesLine(sample.line),
     })),
     maintenance_history: (report.maintenance_history ?? []).map((record) => ({
       ...record,
       note: truncateBeforeCitation(record.note),
     })),
-    metrics: report.metrics ?? [],
+    // SCADA table is TS-owned — derived from the run_panel_query samples so it can
+    // never be dropped or given a wrong trend direction.
+    metrics: deterministicMetrics,
     open_questions: report.open_questions ?? [],
     caveats: gatherNote ? [`Evidence may be incomplete: ${gatherNote}`, ...caveats] : caveats,
   };
-
-  return next;
 }
 
 __chat_register({
@@ -657,191 +538,162 @@ __chat_register({
       return { error: "invalid incident envelope: startsAt must be a non-zero RFC3339 timestamp" };
     }
     const brief = incidentBrief(incident);
-    const workItems = buildGatherWorkItems(incident, req.goal);
+    const machine = incidentMachine(incident);
+    const incRfc = incidentWindow(incident);
+    const baseRfc = baselineWindow(incident);
+    const inc: MsWindow = { startMs: Date.parse(incRfc.startRfc3339), endMs: Date.parse(incRfc.endRfc3339) };
+    const base: MsWindow = { startMs: Date.parse(baseRfc.startRfc3339), endMs: Date.parse(baseRfc.endRfc3339) };
+    const ann = annotationWindows(incident);
+    const mesLogql = `{service="${MES_SERVICE}", log_kind="mes"} | json`;
+
     const startedAtMs = Date.now();
-    const SAFE_GATHER_BUDGET_MS = 460_000;
-    const MIN_SYNTHESIS_MARGIN_MS = 120_000;
-    // Mirrors maintenance-coordinator A2A_DEADLINE_MS (600s); startedAtMs is slightly later than coordinator session open, so keep a wide synthesis margin.
+    // Mirrors maintenance-coordinator A2A_DEADLINE_MS (600s). Gather is now a handful
+    // of quick sequential Sends, so deadline pressure is unlikely — but keep the guard
+    // to degrade gracefully rather than risk a mid-synthesis abort.
     const COORDINATOR_A2A_DEADLINE_MS = 600_000;
-    const budgetRemainingMs = (): number => SAFE_GATHER_BUDGET_MS - (Date.now() - startedAtMs);
+    const MIN_SYNTHESIS_MARGIN_MS = 120_000;
     const coordinatorRemainingMs = (): number => COORDINATOR_A2A_DEADLINE_MS - (Date.now() - startedAtMs);
 
-    ctx.emit.message(`Investigating ${incident.alertName ?? "alert"} on ${incidentMachine(incident)}`);
-    ctx.emit.message(`Driving deterministic evidence worklist: ${workItems.length} single-session tool call(s)`);
+    ctx.emit.message(`Investigating ${incident.alertName ?? "alert"} on ${machine}`);
+    ctx.emit.message("Gathering evidence deterministically (TS-driven tool sessions; no LLM in the gather path)");
 
-    // Drive the generated step-executor once per deterministic work item. The LLM
-    // no longer chooses "what next"; TypeScript owns coverage and asks the
-    // executor to materialise exactly one archive (Open -> Send -> PageRead ->
-    // Finish). This keeps @N transcript archives while preventing the planner
-    // from re-querying the same evidence until the coordinator times out.
-    const PER_ITEM_MAX_STEPS = 8;
-    // No blanket retry: runtime envelope parsing is now aligned with real hop
-    // results, so false coverage misses must not double gather runtime into the
-    // coordinator's 600s A2A deadline.
-    const MAX_ATTEMPTS_PER_ITEM = 1;
-    const completed = new Map<string, string>();
-    const seenSignatures = new Set<string>();
-    // Archive refs are unique materializations. Header-based dedup is unsafe for
-    // opaque dashboard-panel payloads because the compact header may truncate the
-    // start/end window before it differs.
-    const materializedArchives = new Set<string>();
-    const deterministicEvidence: DeterministicEvidenceRecord[] = [];
     const shortfalls: string[] = [];
-    let stopGather = false;
 
-    for (const item of workItems) {
-      if (budgetRemainingMs() <= 0) {
-        shortfalls.push(`${item.id}: stopped before executor call; gather budget exhausted after ${Date.now() - startedAtMs}ms`);
-        stopGather = true;
-        break;
-      }
-      if (seenSignatures.has(item.signature)) {
-        shortfalls.push(`${item.id}: duplicate planned signature ${item.signature}`);
-        continue;
-      }
-      seenSignatures.add(item.signature);
-
-      if (item.toolName === "mcp/grafana/run_panel_query") {
-        try {
-          const record = await gatherPanelQueryDeterministically(item);
-          deterministicEvidence.push(record);
-          const ref = `deterministic:${item.id}`;
-          completed.set(item.id, ref);
-          ctx.emit.message(`gather ${item.id}: deterministic ${item.toolName} ok ref=${ref} coverage=${completed.size}/${workItems.length}`);
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          deterministicEvidence.push({
-            id: item.id,
-            toolName: item.toolName,
-            ok: false,
-            input: panelPayloadForItem(item) ?? {},
-            error: reason,
-          });
-          shortfalls.push(`${item.id}: deterministic ${item.toolName} failed: ${truncateLine(reason)}`);
-          ctx.emit.message(`gather ${item.id}: deterministic ${item.toolName} failed: ${truncateLine(reason)}`);
-        }
-        continue;
-      }
-
-      let succeeded = false;
-      let fatal = false;
-      let lastShortfall: string | undefined;
-
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS_PER_ITEM && !succeeded; attempt += 1) {
-        if (budgetRemainingMs() <= 0) {
-          lastShortfall = `${item.id}: stopped before executor call; gather budget exhausted after ${Date.now() - startedAtMs}ms`;
-          stopGather = true;
-          break;
-        }
-        const goal = item.goal;
-
-        let envelope;
-        try {
-          envelope = await runGeneratedStepExecutor(
-            "DecideInvestigationAction",
-            { incident_brief: brief, investigation_goal: goal },
-            { max_steps: PER_ITEM_MAX_STEPS },
-          );
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          lastShortfall = `${item.id}: executor stopped: ${reason}`;
-          if (reason.includes("No invocation context") || reason.includes("no active session for routing")) {
-            stopGather = true;
-          }
-          fatal = true;
-          break;
-        }
-
-        if (envelope.outcome === "fatal") {
-          lastShortfall = `${item.id}: fatal: ${envelope.message}`;
-          fatal = true;
-          break;
-        }
-        if (envelope.outcome === "agent_correctable") {
-          lastShortfall = `${item.id}: correctable: ${truncateLine(envelope.recovery.mistake)}`;
-          ctx.emit.message(`gather ${item.id} attempt=${attempt}/${MAX_ATTEMPTS_PER_ITEM}: outcome=agent_correctable coverage=${completed.size}/${workItems.length}`);
-          continue;
-        }
-
-        const steps = envelope.steps as unknown[];
-        const archiveRef = envelopeArchiveRef(envelope);
-        const stepSummary = envelopeStepSummary(steps);
-        const actualTool = envelopeToolName(steps) ?? "n/a";
-        const hasRead = envelopeHasPageRead(steps, archiveRef);
-        const expected = envelopeLooksLikeExpectedWork(steps, item);
-        const actualSig = reconstructSignature(steps) ?? "n/a";
-        const duplicate = archiveRef !== undefined && materializedArchives.has(archiveRef);
-        const headers = steps.map(outputHeader).filter((header): header is string => typeof header === "string");
-        console.log(`gather ${item.id} audit headers=${JSON.stringify(headers)} expected_sig=${item.signature} actual_sig=${actualSig}`);
-        ctx.emit.message(
-          `gather ${item.id} attempt=${attempt}/${MAX_ATTEMPTS_PER_ITEM}: tool=${actualTool} steps=${steps.length} ops=${stepSummary} archive=${archiveRef ?? "n/a"} read=${hasRead ? "y" : "n"} expected=${expected ? "y" : "n"} dup=${duplicate ? "y" : "n"} coverage=${completed.size}/${workItems.length}`,
-        );
-
-        if (!archiveRef) {
-          lastShortfall = `${item.id}: no archive ref materialised`;
-          continue;
-        }
-        if (!hasRead) {
-          lastShortfall = `${item.id}: archive ${archiveRef} was not PageRead/SearchRead`;
-          continue;
-        }
-        if (!expected) {
-          lastShortfall = `${item.id}: executor ran unexpected tool/input; archive=${archiveRef}; tool=${actualTool}; ops=${stepSummary}`;
-          continue;
-        }
-        if (duplicate) {
-          lastShortfall = `${item.id}: duplicate materialised signature ${actualSig}`;
-          continue;
-        }
-
-        completed.set(item.id, archiveRef);
-        materializedArchives.add(archiveRef);
-        succeeded = true;
-      }
-
-      if (!succeeded && lastShortfall) {
-        shortfalls.push(lastShortfall);
-      }
-      if (fatal || stopGather) {
-        break;
-      }
+    // 1) ONE run_panel_query across the full baseline→incident span; TS splits by window.
+    const panelStart = new Date(Math.min(base.startMs, inc.startMs)).toISOString();
+    const panelEnd = new Date(Math.max(base.endMs, inc.endMs)).toISOString();
+    let panelSamples = new Map<string, Array<[number, number]>>();
+    try {
+      const out = await runSingleSend("mcp/grafana/run_panel_query", {
+        dashboardUid: SCADA_DASHBOARD_UID,
+        panelIds: SCADA_PANEL_IDS,
+        queryIndex: 0,
+        start: panelStart,
+        end: panelEnd,
+        datasourceUid: "prometheus",
+        datasourceType: "prometheus",
+        variables: {},
+      });
+      const err = mcpOutputError(out);
+      if (err) throw new Error(err);
+      const text = bodyText(out);
+      if (!text) throw new Error("run_panel_query returned no content");
+      panelSamples = parsePanelSamples(text, machine);
+      const covered = SCADA_SENSORS.filter((s) => (panelSamples.get(s.name)?.length ?? 0) > 0).map((s) => s.name);
+      ctx.emit.message(`run_panel_query ok: ${covered.length}/${SCADA_SENSORS.length} sensors (${covered.join(", ") || "none"})`);
+      if (covered.length === 0) shortfalls.push("run_panel_query returned no SCADA samples");
+    } catch (error) {
+      const reason = truncateLine(error instanceof Error ? error.message : String(error));
+      shortfalls.push(`run_panel_query failed: ${reason}`);
+      ctx.emit.message(`run_panel_query failed: ${reason}`);
     }
 
-    const missing = workItems.filter((item) => !completed.has(item.id)).map((item) => item.id);
-    const gatherNote = [
-      missing.length > 0 ? `missing: ${missing.join(", ")}` : undefined,
-      shortfalls.length > 0 ? `shortfalls: ${shortfalls.join("; ")}` : undefined,
-    ].filter((line): line is string => typeof line === "string").join(" | ");
+    // 2) MES logs — one Send.
+    let lokiBody: string | undefined;
+    try {
+      const out = await runSingleSend("mcp/grafana/query_loki_logs", {
+        datasourceUid: "loki",
+        logql: mesLogql,
+        queryType: "range",
+        startRfc3339: incRfc.startRfc3339,
+        endRfc3339: incRfc.endRfc3339,
+        limit: 10,
+        direction: "backward",
+      });
+      const err = mcpOutputError(out);
+      if (err) throw new Error(err);
+      lokiBody = bodyText(out);
+      ctx.emit.message(`query_loki_logs ok (${lokiBody ? lokiBody.length : 0} chars)`);
+    } catch (error) {
+      const reason = truncateLine(error instanceof Error ? error.message : String(error));
+      shortfalls.push(`query_loki_logs failed: ${reason}`);
+      ctx.emit.message(`query_loki_logs failed: ${reason}`);
+    }
+    // Parse MES logs into compact lines in TS so synthesis quotes a clean line, not raw JSON.
+    const mesLines = lokiBody ? parseMesLines(lokiBody) : [];
+    if (lokiBody) ctx.emit.message(`parsed ${mesLines.length} MES line(s)`);
+
+    // 3) CMMS asset history + 4) incident-window annotations — one Send each.
+    let cmmsBody: string | undefined;
+    try {
+      const out = await runSingleSend("mcp/grafana/get_annotations", {
+        tags: ["kind=cmms", `machine=${machine}`],
+        from: ann.cmmsFromMs,
+        to: ann.cmmsToMs,
+        limit: 20,
+        matchAny: false,
+      });
+      const err = mcpOutputError(out);
+      if (err) throw new Error(err);
+      cmmsBody = bodyText(out);
+      ctx.emit.message("get_annotations (cmms) ok");
+    } catch (error) {
+      const reason = truncateLine(error instanceof Error ? error.message : String(error));
+      shortfalls.push(`get_annotations (cmms) failed: ${reason}`);
+    }
+
+    let incidentAnnBody: string | undefined;
+    try {
+      const out = await runSingleSend("mcp/grafana/get_annotations", {
+        tags: ["agentium-demo", `machine=${machine}`],
+        from: ann.incidentFromMs,
+        to: ann.incidentToMs,
+        limit: 20,
+        matchAny: false,
+      });
+      const err = mcpOutputError(out);
+      if (err) throw new Error(err);
+      incidentAnnBody = bodyText(out);
+      ctx.emit.message("get_annotations (incident) ok");
+    } catch (error) {
+      const reason = truncateLine(error instanceof Error ? error.message : String(error));
+      shortfalls.push(`get_annotations (incident) failed: ${reason}`);
+    }
+
+    // Build the TS-owned SCADA table from the panel samples.
+    const stats = computeSensorStats(panelSamples, inc, base);
+    const metrics = buildMetricsTable(stats, incident);
+    const gatherNote = shortfalls.length > 0 ? `shortfalls: ${shortfalls.join("; ")}` : "";
+
+    // Synthesis fallback: return the TS metrics table (never empty when we have data)
+    // even if the LLM call fails or the deadline is tight.
+    const fallbackReport = (extraCaveat: string): TelemetryInvestigatorReport => ({
+      machine,
+      alert_name: incident.alertName ?? "GrafanaAlert",
+      status: incident.status ?? "unknown",
+      incident_id: incident.fingerprint ?? incident.contextId ?? "n/a",
+      metrics,
+      mes_samples: [],
+      maintenance_history: [],
+      likely_cause: "n/a",
+      confidence: "low",
+      predictive_signal: "n/a",
+      open_questions: ["Review SCADA sensors and confirm the machine returned to baseline."],
+      caveats: [extraCaveat, ...(gatherNote ? [gatherNote] : [])],
+    });
 
     if (coordinatorRemainingMs() < MIN_SYNTHESIS_MARGIN_MS) {
-      const deadlineReport: TelemetryInvestigatorReport = {
-        machine: incidentMachine(incident),
-        alert_name: incident.alertName ?? "GrafanaAlert",
-        status: incident.status ?? "unknown",
-        incident_id: incident.fingerprint ?? incident.contextId ?? "n/a",
-        metrics: [],
-        mes_samples: [],
-        maintenance_history: [],
-        likely_cause: "n/a",
-        confidence: "low",
-        predictive_signal: "n/a",
-        open_questions: ["Synthesis skipped to return before coordinator deadline."],
-        caveats: [`Gathered ${completed.size}/${workItems.length} archives but skipped synthesis with ${coordinatorRemainingMs()}ms coordinator budget remaining.`],
-      };
-      return { message: JSON.stringify(deadlineReport) };
+      ctx.emit.message(`Deadline pressure; returning deterministic table without LLM synthesis (${coordinatorRemainingMs()}ms left)`);
+      return { message: JSON.stringify(fallbackReport(`Skipped LLM synthesis with ${coordinatorRemainingMs()}ms coordinator budget remaining.`)) };
     }
 
-    ctx.emit.message(`Gathered ${completed.size} evidence item(s): ${Array.from(completed.entries()).map(([id, ref]) => `${id}=${ref}`).join(", ")}`);
-    if (gatherNote) ctx.emit.message(`Evidence coverage incomplete; synthesising partial report: ${gatherNote}`);
-    ctx.emit.message("Synthesising evidence from deterministic SCADA evidence plus materialised tool archives");
-    let report: TelemetryInvestigatorReport;
+    ctx.emit.message(`Synthesising over ${metrics.length} SCADA sensor row(s)${gatherNote ? ` (${gatherNote})` : ""}`);
     try {
-      report = normalizeReport(await analyzeTelemetryEvidenceWithDeterministicInput({ incident_json: brief, deterministic_evidence_json: deterministicEvidenceJson(deterministicEvidence) }), incident, gatherNote || undefined);
+      const report = normalizeReport(
+        await analyzeTelemetryEvidenceCompatInput({
+          incident_json: brief,
+          deterministic_evidence_json: buildEvidenceJson({ inc, base, metrics, mesLines, lokiBody, cmmsBody, incidentAnnBody }),
+        }),
+        incident,
+        metrics,
+        gatherNote || undefined,
+      );
+      return { message: JSON.stringify(report) };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      return { error: `synthesis failed: ${reason}` };
+      ctx.emit.message(`Synthesis failed; returning deterministic table: ${truncateLine(reason)}`);
+      return { message: JSON.stringify(fallbackReport(`Synthesis failed: ${reason}`)) };
     }
-    return { message: JSON.stringify(report) };
   },
 });
 

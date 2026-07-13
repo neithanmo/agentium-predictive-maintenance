@@ -32,17 +32,23 @@ class ProvenancePlanStep {
   depends_on string[]? @description("Prerequisite step_ids (same alias namespace as step_id); omit or [] if none.")
 }
 
+class ArchiveLedgerEntry {
+  archive_ref string @description("Archive handle, e.g. @7")
+  header string @description("Compact tool/action identity for this Send, without result body")
+}
+
 /// Runtime session state injected by the step-executor loop.
 /// Do not construct manually — values come from the FSM.
 class SessionContext {
   contract_version string
   session_open bool
-  status string @description("FSM status: awaiting_open | just_opened | done")
-  last_step_op string? @description("Previous FSM step op when known: open | send | read | finish | abort")
-  last_step_status string? @description("Previous FSM step status when known: open | done | finished | aborted")
+  status string @description("FSM status: awaiting_open | just_opened | result_ready | done. result_ready means previous direct Send completed and its archive is available; read it or move on, do not re-Send same input.")
+  last_step_op string? @description("Previous FSM step op when known: open | send | duplicate_send | read | finish | abort")
+  last_step_status string? @description("Previous FSM step status when known: open | done | duplicate | finished | aborted")
   last_archive_ref string? @description("Archive ref from the previous Send when available, e.g. @4")
   last_output_header string? @description("Compact archive header from the previous Send/Read when available")
   last_completion string? @description("Tool-specific terminal completion marker when available, e.g. DONE | INPUT_REQUIRED | INTERRUPTED")
+  archives ArchiveLedgerEntry[]? @description("Bounded ledger of Send archives already materialized this executor session. Use it to avoid identical Sends; PageRead/SearchRead existing refs when details are needed.")
 }
 
 /// Opaque JSON transport wrapper for host-managed tools and event payloads.
@@ -107,7 +113,7 @@ class ArchivePageReadStep {
 }
 
 /// Terminal hop without a host tool session: answer from visible conversation archives only.
-/// Do not emit when you need a fresh Open/Send — use ENTRY Open or ACTIVE Send instead.
+/// Do not emit when you need to invoke a tool — emit a Send instead (eligible one-shot tools Send directly on entry; tools needing configuration Open first).
 class ReadOnlyFinishStep {
   op "ReadOnlyFinish"
   reply StructuredReply @description("User-visible answer; citations must include every @N archive line evidence relied on — omitting citations when grounding on archives is invalid.")
@@ -189,6 +195,8 @@ class SystemInternalA2aToolCard {
   tool_name "system/internal_a2a"
   description "Opens a conversational session to another agent. Send a message (text or parts), Read the response, then Send follow-ups or Finish. Multiple Send/Read rounds are allowed within one session — use this for multi-turn conversations with the delegated agent."
   session_policy "MultiSend"
+  capability "Streaming"
+  invocation_mode "session"
   input_summary "{ parts: { filename?: anyOf(string | null), media_type?: anyOf(string | null), raw?: anyOf(string | null), text?: anyOf(string | null), url?: anyOf(string | null) }[] }"
   tags string[] @description("Tool tags: system, a2a")
 }
@@ -201,6 +209,7 @@ class SystemInternalA2aOpenStep {
 
 class SystemInternalA2aSendStep {
   op "Send"
+  tool_name "system/internal_a2a" @description("Tool this Send targets")
   input InternalA2aSendInput @description("Conversational message payload. Set text to a non-empty string. Never null, never omit text.")
   citations string[] @description("Cite what informed this Send. Two namespaces (do not mix syntax): (1) History = transcript line numbers in this session; cite as #N only. Do not use @ on history refs; do not add :line to # (#N:L is invalid for history). (2) Archive = tool-result register; cite the handle from a prior Send as @N. Bare @N names the archive only, not text inside it; cite archive line content only as @N:L or @N:L1-L2 after PageRead or SearchRead returned those lines. Prefix ! on an entry for counter-evidence.")
 }
