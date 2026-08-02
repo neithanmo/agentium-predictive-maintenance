@@ -123,7 +123,7 @@ Equivalent shell entrypoint: `./demo.sh install|inject|reset|e2e`.
 ## Rebuilding the runner from agentium-os source
 
 By default `just build-runner` builds in **release mode** — it pulls the prebuilt
-agentium-os binary pinned by `AGENTIUM_OS_VERSION` (default `v0.1.2`). To run a
+agentium-os binary pinned by `AGENTIUM_OS_VERSION` (default `v0.3.1`). To run a
 specific agentium-os branch or commit instead, use **source mode**, which clones
 and compiles `AGENTIUM_OS_REF` inside the image build.
 
@@ -132,7 +132,7 @@ and compiles `AGENTIUM_OS_REF` inside the image build.
 | `RUNNER_BUILD_MODE` | `release` | `source` clones + compiles agentium-os instead of using a released binary |
 | `AGENTIUM_OS_REF` | `main` | branch/tag to build (source mode only) |
 | `AGENTIUM_OS_REPO` | `…/agentium-os.git` | repo to clone (source mode only) |
-| `AGENTIUM_OS_VERSION` | `v0.1.2` | released binary version (release mode only) |
+| `AGENTIUM_OS_VERSION` | `v0.3.1` | released binary version (release mode only) |
 | `BUILD_RUNNER_IMAGE` | `0` | `1` makes `build-images` / `reload` actually build the runner |
 | `DOCKER_NO_CACHE` | `0` | `1` forces a fresh clone + recompile (source mode only) |
 
