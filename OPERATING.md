@@ -28,6 +28,9 @@ Minimum for a full run:
 ```bash
 OPENROUTER_API_KEY=...
 GRAFANA_PASSWORD=admin
+# Read-only Grafana service-account token used by Plasm (glsa_...)
+GRAFANA_API_TOKEN=glsa_...
+PLASM_AUTH_STORAGE_ENCRYPTION_KEY=<output of: openssl rand -base64 32>
 SLACK_BOT_TOKEN=xoxb-...
 SLACK_NOTIFY_CHANNEL_ID=C0123456789   # channel ID, not name
 ```
@@ -81,6 +84,8 @@ SKIP_INSTALL=0 just e2e
 | Grafana | http://127.0.0.1:3000 (`admin` / `$GRAFANA_PASSWORD`) |
 | HighChamberTemperature alert | http://127.0.0.1:3000/alerting/list |
 | Agentium runner | http://127.0.0.1:18080 |
+| Plasm Grafana MCP health | http://127.0.0.1:3001/v1/health |
+| Plasm Grafana MCP endpoint | http://127.0.0.1:3001/mcp |
 | Agentium dashboard | `http://127.0.0.1:18080/?view=dashboard&contextId=<id>` |
 
 ## What `just nuke` deploys
@@ -90,10 +95,11 @@ SKIP_INSTALL=0 just e2e
 | `stepper-sim` | Simulated CVD chamber: temperature, vibration, pressure, coolant flow, MES logs |
 | `fault-injector` | Seeded bounded fault injection, Grafana CMMS/window annotations, ground-truth ledger |
 | `grafana`, `prometheus`, `loki`, `alloy` | Observability stack |
+| `plasm-grafana` | Plasm Streamable HTTP MCP server for the curated Grafana catalog |
 | `agentium-runner` | Single `agentium` binary via `agentium serve` (runner + server-side builder + SDK) + MCP runtime |
 | `agentium-demo-agent-deployer` (Job) | Enables Grafana MCP, publishes agents (server-side build on publish) |
 
-Grafana MCP runs in the cluster `agentium` image (`/usr/local/bin/mcp-grafana`) and Helm ConfigMap `agentium-demo-mcp`.
+The official Grafana MCP runs in the cluster `agentium` image (`/usr/local/bin/mcp-grafana`) and Helm ConfigMap `agentium-demo-mcp`. Plasm runs separately as `deploy/plasm-grafana` and reaches Grafana at `http://grafana:3000/api`.
 
 ## Common commands
 

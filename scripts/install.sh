@@ -45,6 +45,7 @@ if [[ "$LOAD_ENV_FILE" == "1" && -f "$ENV_FILE" ]]; then
     GRAFANA_API_KEY
     GRAFANA_API_TOKEN
     GRAFANA_PASSWORD
+    PLASM_AUTH_STORAGE_ENCRYPTION_KEY
     SLACK_BOT_TOKEN
     SLACK_USER_TOKEN
     SLACK_NOTIFY_CHANNEL_ID
@@ -99,7 +100,7 @@ if [[ -n "${VALUES_FILE:-}" ]]; then
 fi
 
 if [[ "$AUTO_VALUES_FROM_ENV" == "1" ]]; then
-  if [[ -n "${OPENROUTER_API_KEY:-}${GRAFANA_API_KEY:-}${GRAFANA_API_TOKEN:-}${SLACK_BOT_TOKEN:-}${SLACK_USER_TOKEN:-}${SLACK_NOTIFY_CHANNEL_ID:-}${RUNNER_TOKEN:-}" ]]; then
+  if [[ -n "${OPENROUTER_API_KEY:-}${GRAFANA_API_KEY:-}${GRAFANA_API_TOKEN:-}${SLACK_BOT_TOKEN:-}${SLACK_USER_TOKEN:-}${SLACK_NOTIFY_CHANNEL_ID:-}${RUNNER_TOKEN:-}${PLASM_AUTH_STORAGE_ENCRYPTION_KEY:-}" ]]; then
     if ! command -v jq >/dev/null 2>&1; then
       echo "[install] jq required for AUTO_VALUES_FROM_ENV=1" >&2
       exit 1
@@ -111,6 +112,7 @@ if [[ "$AUTO_VALUES_FROM_ENV" == "1" ]]; then
       | if present(env.OPENROUTER_API_KEY) then .secrets.openrouterApiKey = env.OPENROUTER_API_KEY else . end
       | if present(env.GRAFANA_API_KEY) then .secrets.grafanaApiKey = env.GRAFANA_API_KEY elif present(env.GRAFANA_API_TOKEN) then .secrets.grafanaApiToken = env.GRAFANA_API_TOKEN else . end
       | if present(env.GRAFANA_PASSWORD) then .secrets.grafanaAdminPassword = env.GRAFANA_PASSWORD else . end
+      | if present(env.PLASM_AUTH_STORAGE_ENCRYPTION_KEY) then .secrets.plasmAuthStorageEncryptionKey = env.PLASM_AUTH_STORAGE_ENCRYPTION_KEY else . end
       | if present(env.SLACK_BOT_TOKEN) then .secrets.slackBotToken = env.SLACK_BOT_TOKEN else . end
       | if present(env.SLACK_USER_TOKEN) then .secrets.slackUserToken = env.SLACK_USER_TOKEN else . end
       | if present(env.SLACK_NOTIFY_CHANNEL_ID) then .secrets.slackNotifyChannelId = env.SLACK_NOTIFY_CHANNEL_ID else . end
@@ -132,6 +134,7 @@ workloads=(
   stepper-sim
   fault-injector
   grafana
+  plasm-grafana
   prometheus
   loki
   alloy

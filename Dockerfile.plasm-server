@@ -1,0 +1,45 @@
+# Builds the Plasm MCP appliance from the Grafana benchmark branch.
+# The source ref and generated dependency lock are pinned for reproducible builds.
+# The branch does not commit Cargo.lock and its current dependency resolution
+# includes Alloy crates requiring Rust 1.91.
+FROM rust:1.91-bookworm AS builder
+
+ARG PLASM_CORE_REPOSITORY=https://github.com/neithanmo/plasm-core.git
+ARG PLASM_CORE_REF=02158334a93e1521982e398a870536d34cca8bf0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      git \
+      libssl-dev \
+      pkg-config \
+      protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git init \
+    && git remote add origin "$PLASM_CORE_REPOSITORY" \
+    && git fetch --depth 1 origin "$PLASM_CORE_REF" \
+    && git checkout --detach FETCH_HEAD
+
+# plasm-core does not commit Cargo.lock on this branch. This lock was generated
+# from the pinned commit and prevents registry updates changing future images.
+COPY plasm-core.Cargo.lock /src/Cargo.lock
+RUN cargo build --locked -p plasm-server --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home plasm \
+    && mkdir -p /data \
+    && chown -R 10001:10001 /data /home/plasm
+
+COPY --from=builder /src/target/release/plasm-server /usr/local/bin/plasm-server
+
+ENV HOME=/home/plasm \
+    PLASM_APPLIANCE_DIR=/data
+USER 10001:10001
+EXPOSE 3001
+ENTRYPOINT ["/usr/local/bin/plasm-server"]

@@ -1,0 +1,175 @@
+{{- if .Values.plasmGrafana.enabled }}
+{{- $secretName := default "agentium-demo-secrets" .Values.existingSecrets.name -}}
+{{- $domain := .Files.Get "files/plasm-grafana/domain.yaml" -}}
+{{- $mappings := .Files.Get "files/plasm-grafana/mappings.yaml" -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plasm-grafana-catalog
+  labels:
+    app.kubernetes.io/name: plasm-grafana
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: agentium-observability-demo
+data:
+  domain.yaml: |
+{{ $domain | replace "http://localhost:3000/api" .Values.plasmGrafana.grafanaBackendUrl | indent 4 }}
+  mappings.yaml: |
+{{ $mappings | indent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: plasm-grafana
+  labels:
+    app.kubernetes.io/name: plasm-grafana
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: agentium-observability-demo
+spec:
+  selector:
+    app.kubernetes.io/name: plasm-grafana
+  ports:
+    - name: http-mcp
+      port: {{ .Values.plasmGrafana.service.port }}
+      targetPort: http-mcp
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: plasm-grafana-data
+  labels:
+    app.kubernetes.io/name: plasm-grafana
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: agentium-observability-demo
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ .Values.plasmGrafana.storage }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: plasm-grafana
+  labels:
+    app.kubernetes.io/name: plasm-grafana
+    app.kubernetes.io/component: mcp-server
+    app.kubernetes.io/part-of: agentium-observability-demo
+spec:
+  replicas: {{ .Values.plasmGrafana.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: plasm-grafana
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: plasm-grafana
+        app.kubernetes.io/component: mcp-server
+        app.kubernetes.io/part-of: agentium-observability-demo
+      annotations:
+        checksum/catalog: {{ printf "%s\n%s\n%s" $domain $mappings .Values.plasmGrafana.grafanaBackendUrl | sha256sum }}
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      initContainers:
+        - name: provision-mcp-policy
+          image: "{{ .Values.plasmGrafana.image.repository }}:{{ .Values.plasmGrafana.image.tag }}"
+          imagePullPolicy: {{ .Values.plasmGrafana.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              plasm-server mcp --schema /catalog/grafana init --name grafana-demo --json >/dev/null
+              plasm-server mcp --schema /catalog/grafana apis set grafana
+              if [ ! -s /data/plasm-mcp-client.json ]; then
+                umask 077
+                plasm-server mcp --schema /catalog/grafana keys add \
+                  --name benchmark-harness --json > /data/plasm-mcp-client.json.tmp
+                mv /data/plasm-mcp-client.json.tmp /data/plasm-mcp-client.json
+                echo "[plasm-init] provisioned MCP client key in /data/plasm-mcp-client.json"
+              else
+                echo "[plasm-init] reusing persisted MCP client key"
+              fi
+          env:
+            - name: AUTH_STORAGE_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.existingSecrets.plasmAuthStorageEncryptionKeyKey }}
+                  optional: false
+            - name: RUST_LOG
+              value: warn
+          volumeMounts:
+            - name: catalog
+              mountPath: /catalog/grafana
+              readOnly: true
+            - name: data
+              mountPath: /data
+      containers:
+        - name: plasm-server
+          image: "{{ .Values.plasmGrafana.image.repository }}:{{ .Values.plasmGrafana.image.tag }}"
+          imagePullPolicy: {{ .Values.plasmGrafana.image.pullPolicy }}
+          args:
+            - --no-tui
+            - --schema
+            - /catalog/grafana
+            - --listen-host
+            - 0.0.0.0
+            - --port
+            - {{ .Values.plasmGrafana.service.port | quote }}
+            - --data-dir
+            - /data
+          env:
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.existingSecrets.grafanaApiTokenKey }}
+                  optional: false
+            - name: AUTH_STORAGE_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ .Values.existingSecrets.plasmAuthStorageEncryptionKeyKey }}
+                  optional: false
+            - name: RUST_LOG
+              value: {{ .Values.plasmGrafana.rustLog | quote }}
+          ports:
+            - name: http-mcp
+              containerPort: {{ .Values.plasmGrafana.service.port }}
+          startupProbe:
+            httpGet:
+              path: /v1/health
+              port: http-mcp
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: http-mcp
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: http-mcp
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+{{ toYaml .Values.plasmGrafana.resources | indent 12 }}
+          volumeMounts:
+            - name: catalog
+              mountPath: /catalog/grafana
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: catalog
+          configMap:
+            name: plasm-grafana-catalog
+        - name: data
+          persistentVolumeClaim:
+            claimName: plasm-grafana-data
+{{- end }}

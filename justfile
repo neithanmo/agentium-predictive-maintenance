@@ -12,6 +12,9 @@ agentium_os_version := env_var_or_default("AGENTIUM_OS_VERSION", "v0.2.2")
 agentium_os_repo := env_var_or_default("AGENTIUM_OS_REPO", "https://github.com/semiotic-agentium/agentium-os.git")
 agentium_os_ref := env_var_or_default("AGENTIUM_OS_REF", "main")
 mcp_grafana_version := env_var_or_default("MCP_GRAFANA_VERSION", "v0.14.0")
+plasm_image := env_var_or_default("PLASM_GRAFANA_IMAGE", "plasm-server:grafana-demo")
+plasm_core_repository := env_var_or_default("PLASM_CORE_REPOSITORY", "https://github.com/neithanmo/plasm-core.git")
+plasm_core_ref := env_var_or_default("PLASM_CORE_REF", "02158334a93e1521982e398a870536d34cca8bf0")
 cluster := "agentium"
 default_namespace := env_var_or_default("NAMESPACE", "agentium-demo")
 default_runner_secret := env_var_or_default("RUNNER_SECRET", "agentium-demo-secrets")
@@ -71,6 +74,17 @@ build-services registry=default_registry tag=default_tag:
     docker build -t '{{registry}}/stepper-sim:{{tag}}' -f services/stepper-sim/Dockerfile .
     docker build -t '{{registry}}/fault-injector:{{tag}}' -f services/fault-injector/Dockerfile .
 
+# Build the Plasm Grafana Streamable HTTP MCP server.
+build-plasm image=plasm_image:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{demo_dir}}"
+    docker build -t '{{image}}' \
+      -f Dockerfile.plasm-server \
+      --build-arg PLASM_CORE_REPOSITORY='{{plasm_core_repository}}' \
+      --build-arg PLASM_CORE_REF='{{plasm_core_ref}}' \
+      .
+
 # Build runner image. Default uses released agentium-os binary; source mode clones/builds AGENTIUM_OS_REF inside Docker.
 build-runner runner_image=default_runner_image mode=runner_build_mode:
     #!/usr/bin/env bash
@@ -117,6 +131,7 @@ build-images registry=default_registry tag=default_tag runner_image=default_runn
       echo "[build-images] set BUILD_RUNNER_IMAGE=1 to build runner (RUNNER_BUILD_MODE=release|source)"
     fi
     just --justfile "{{justfile()}}" build-services '{{registry}}' '{{tag}}'
+    just --justfile "{{justfile()}}" build-plasm '{{plasm_image}}'
 
 # Load images into k3d/kind cluster.
 load-images kind='k3d' registry=default_registry tag=default_tag runner_image=default_runner_image:
@@ -126,6 +141,7 @@ load-images kind='k3d' registry=default_registry tag=default_tag runner_image=de
       '{{runner_image}}'
       '{{registry}}/stepper-sim:{{tag}}'
       '{{registry}}/fault-injector:{{tag}}'
+      '{{plasm_image}}'
     )
     case '{{kind}}' in
       k3d)
@@ -316,6 +332,7 @@ pf-start namespace=default_namespace:
     start_pf runner agentium-runner 18080 18080
     start_pf prometheus prometheus 9090 9090
     start_pf loki loki 3100 3100
+    start_pf plasm-grafana plasm-grafana 3001 3001
     sleep 1
     just --justfile "{{justfile()}}" pf-status '{{namespace}}'
 
@@ -347,7 +364,8 @@ pf-status namespace=default_namespace:
       "grafana:3000:http://127.0.0.1:3000" \
       "runner:18080:http://127.0.0.1:18080" \
       "prometheus:9090:http://127.0.0.1:9090" \
-      "loki:3100:http://127.0.0.1:3100"; do
+      "loki:3100:http://127.0.0.1:3100" \
+      "plasm-grafana:3001:http://127.0.0.1:3001"; do
       IFS=: read -r name port url_scheme url_rest <<< "$row"
       url="$url_scheme:$url_rest"
       pidfile="$pf_dir/$name.pid"

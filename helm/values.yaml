@@ -13,6 +13,8 @@ secrets:
   grafanaApiToken: ""
   # Duplicate of grafanaApiToken under the env name expected by most Grafana MCP servers.
   grafanaApiKey: ""
+  # Stable key used to encrypt Plasm's persisted auth data. Override outside local demos.
+  plasmAuthStorageEncryptionKey: "YWdlbnRpdW0tcGxhc20tZGVtby1rZXktMzJieXRlcyE="
   slackBotToken: ""
   slackUserToken: ""
   slackNotifyChannelId: ""
@@ -26,6 +28,7 @@ existingSecrets:
   # Defaults to GRAFANA_API_TOKEN so existing secrets can back both env names.
   grafanaApiKeyKey: GRAFANA_API_TOKEN
   grafanaPasswordKey: GRAFANA_PASSWORD
+  plasmAuthStorageEncryptionKeyKey: PLASM_AUTH_STORAGE_ENCRYPTION_KEY
   slackBotTokenKey: SLACK_BOT_TOKEN
   slackUserTokenKey: SLACK_USER_TOKEN
   slackNotifyChannelIdKey: SLACK_NOTIFY_CHANNEL_ID
@@ -37,6 +40,29 @@ grafana:
   service:
     port: 3000
   storage: 2Gi
+
+# Plasm Streamable HTTP MCP server backed by the curated Grafana catalog from
+# plasm-core chore/benchmark (commit 02158334a93e1521982e398a870536d34cca8bf0).
+plasmGrafana:
+  enabled: true
+  image:
+    repository: plasm-server
+    tag: grafana-demo
+    pullPolicy: IfNotPresent
+  replicas: 1
+  service:
+    port: 3001
+  # Must include Grafana's /api prefix. The short Service name works in the release namespace.
+  grafanaBackendUrl: http://grafana:3000/api
+  storage: 2Gi
+  rustLog: info,plasm_agent::mcp=info
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
 
 prometheus:
   image: prom/prometheus:v2.55.1
